@@ -1,0 +1,7 @@
+Mbed TLS 3.6.2 (https://github.com/Mbed-TLS/mbedtls, tag mbedtls-3.6.2), used under
+Apache-2.0 (dual-licensed Apache-2.0 OR GPL-2.0-or-later), for Phone as Wii Pointer's
+secure page in Porpoise (src/porpoise_phonepad.cpp).
+
+Kept: include/, library/*.c and library/*.h, LICENSE, unchanged.
+Added: ps5/porpoise_mbedtls_config.h (a TLS 1.2 server with a P-256 key; Porpoise gives
+the entropy and the secure zeroize) and sources.txt (the files tools/build.sh compiles).

@@ -9,6 +9,7 @@
 #ifdef PORPOISE_DESKTOP
 #include "porpoise_platform.hpp"
 #endif
+#include "porpoise_debuglog.hpp"
 #include "porpoise_gfxmods.hpp"
 #include "porpoise_forwarders.hpp"
 #include "porpoise_paths.hpp"
@@ -21,10 +22,15 @@
 #include <pthread.h>
 #include <sys/stat.h>
 
+#include "porpoise_move.hpp"
 #include "porpoise_pad.hpp"
+#include "porpoise_phonepad.hpp"
+#include "porpoise_ns2gc.hpp"
 #include "porpoise_update.hpp"
 #include "ui_widescreen.hpp"
 #include "ui_app.hpp"
+#include "porpoise_pacer.hpp"
+#include "porpoise_vk.hpp"
 
 #include "porpoise_nand.hpp"
 #include "porpoise_bios.hpp"
@@ -37,6 +43,9 @@
 #if defined(__has_include)
 #if __has_include("title_build_identity.h")
 #include "title_build_identity.h"
+#include "qrcodegen.h"
+#include "porpoise_console.hpp"
+#include "porpoise_shaderlists.hpp"
 #endif
 #endif
 
@@ -182,6 +191,7 @@ void App::make_forwarder()
     o.game_id = tile_key();
     o.art = porpoise::tileart::load(data_dir_, o.game_id);
     o.exit_after_game = fwd_exit_;
+    o.vrr = settings_->refresh_mode == 1;
     const porpoise::forwarders::Result r = porpoise::forwarders::make(data_dir_, o);
     if (r.ok)
         open_dialog(DialogKind::Info, tr("Home screen tile made"),
@@ -245,6 +255,26 @@ void App::run_diagnostic()
     dialog_.checks = std::move(checks);
 }
 
+void App::show_report_saved()
+{
+    std::string usb;
+    const std::string where = save_report(usb);
+    if (where.empty())
+        open_dialog(DialogKind::Info, tr("No report saved"),
+                    tr("Porpoise couldn't write the report folder. Copy trace.txt and porpoise/core.log from "
+                       "Porpoise's app folder by FTP instead."),
+                    "");
+    else
+        open_dialog(DialogKind::Info, tr("Report saved"),
+                    usb.empty() ? trf("It's in {path}. Scan the code beside Report a Bug to join the Discord, "
+                                      "and share its files in the bug reports.",
+                                      {{"path", where}})
+                                : trf("It's in {path}, and on your USB drive as {usb}. Scan the code beside "
+                                      "Report a Bug to join the Discord, and share its files in the bug reports.",
+                                      {{"path", where}, {"usb", usb}}),
+                    "");
+}
+
 std::string App::save_report(std::string &usb)
 {
     usb.clear();
@@ -263,6 +293,15 @@ std::string App::save_report(std::string &usb)
     copy_file(PORPOISE_APP "/trace.txt", dir + "/trace.txt", 2u << 20);
     copy_file(PORPOISE_APP "/porpoise/core.log", dir + "/core.log", 2u << 20);
     copy_file(settings_path_, dir + "/settings.ini");
+    /* The PlayStation Move's own log: which controllers it looked at, and what it found. */
+    copy_file("/data/porpoise-move.txt", dir + "/move.txt", 2u << 20);
+    /* 5.1: the controllers' own log (DolphinBar and Wii Remotes, the GameCube
+     * adapter, the Switch controllers, the USB Bluetooth adapter): it was never
+     * in the report. */
+    copy_file(PORPOISE_DATA "/dolphinbar.log", dir + "/controllers.log", 2u << 20);
+    copy_file(PORPOISE_DATA "/dolphinbar.log.last", dir + "/controllers-last-run.log", 2u << 20);
+    /* The debug folder's newest: the app log, crashes, the Controller Hub, the last game. */
+    const std::vector<std::string> debug_files = porpoise::debuglog::gather(dir);
     if (std::FILE *f = std::fopen((dir + "/about.txt").c_str(), "w"))
     {
         std::fprintf(f, "Porpoise %s\n", build_label().c_str());
@@ -287,8 +326,13 @@ std::string App::save_report(std::string &usb)
         if (mkdir(to.c_str(), 0777) != 0)
             continue;
         bool any = false;
-        for (const char *file : {"trace.txt", "core.log", "settings.ini", "about.txt"})
+        for (const char *file : {"trace.txt", "core.log", "settings.ini", "about.txt", "move.txt", "controllers.log",
+                                 "controllers-last-run.log"})
             any |= copy_file(dir + "/" + file, to + "/" + file);
+        if (!debug_files.empty())
+            mkdir((to + "/debug").c_str(), 0777);
+        for (const std::string &file : debug_files)
+            copy_file(dir + "/" + file, to + "/" + file);
         if (any)
         {
             usb = "porpoise-" + name;
@@ -427,6 +471,85 @@ std::string App::game_settings_path(const Game &g) const
     return data_dir_ + "/game-settings/" + Library::settings_key_of(g) + ".ini";
 }
 
+/* 4.6: a game's Porpoise's Picks, put in its own settings by themselves: the
+ * first time it's played, and again when the picks change, as long as the
+ * player hasn't changed the game's settings (anything they set, or any picked
+ * value they moved, and it's theirs). What was applied is kept beside the
+ * game's settings (<game>.picks: key = value lines), to tell the two apart.
+ * Riptide Boost is never turned on this way. */
+void App::auto_apply_picks(const Game &g)
+{
+    if (!settings_->auto_picks || g.id.empty())
+        return;
+    recommend::Pick pick;
+    if (!recommend::pick_for(g.id, pick))
+        return;
+    std::vector<std::pair<std::string, std::string>> want;
+    for (const auto &kv : pick.values)
+        if (kv.first != "fast_float")
+            want.push_back(kv);
+    if (want.empty())
+        return;
+    const std::string path = game_settings_path(g);
+    const std::string mark = path.substr(0, path.size() - 4) + ".picks";
+    /* What was applied before. */
+    std::vector<std::pair<std::string, std::string>> had;
+    if (std::FILE *f = std::fopen(mark.c_str(), "r"))
+    {
+        char line[512];
+        while (std::fgets(line, sizeof line, f))
+        {
+            std::string l(line);
+            while (!l.empty() && (l.back() == '\n' || l.back() == '\r'))
+                l.pop_back();
+            const std::size_t eq = l.find(" = ");
+            if (eq != std::string::npos)
+                had.push_back({l.substr(0, eq), l.substr(eq + 3)});
+        }
+        std::fclose(f);
+    }
+    if (had == want)
+        return; /* (as applied already) */
+    std::vector<std::string> keys = Settings::keys_in(path);
+    Settings eff = *settings_;
+    eff.load(path, true);
+    /* The player's own: a key the picks didn't set, or a picked value since moved. */
+    for (const std::string &k : keys)
+    {
+        const auto it = std::find_if(had.begin(), had.end(), [&](const auto &kv) { return kv.first == k; });
+        if (it == had.end() || eff.get(k) != it->second)
+            return;
+    }
+    /* The old picks out, the new ones in. */
+    for (const auto &[k, v] : had)
+    {
+        if (k.rfind("dolphin.", 0) == 0)
+            eff.forget(k);
+        else
+            eff.set(k, settings_->get(k));
+        keys.erase(std::remove(keys.begin(), keys.end(), k), keys.end());
+    }
+    for (const auto &[k, v] : want)
+    {
+        eff.set(k, v);
+        if (std::find(keys.begin(), keys.end(), k) == keys.end())
+            keys.push_back(k);
+    }
+    mkdir((data_dir_ + "/game-settings").c_str(), 0777);
+    if (!eff.save_keys(path, keys))
+        return;
+    if (std::FILE *f = std::fopen(mark.c_str(), "w"))
+    {
+        for (const auto &[k, v] : want)
+            std::fprintf(f, "%s = %s\n", k.c_str(), v.c_str());
+        std::fclose(f);
+    }
+    std::string list;
+    for (const auto &[k, v] : want)
+        list += (list.empty() ? "" : ", ") + k + "=" + v;
+    porpoise::debuglog::app("picks: %s [%s]: %s", g.title.c_str(), g.id.c_str(), list.c_str());
+}
+
 /* ---- the rows ------------------------------------------------------------------------------ */
 
 /* Video, Graphics, Audio, Controls and System: the rows a game can change too. */
@@ -472,17 +595,69 @@ void App::add_game_rows(Settings &t, bool per_game)
                "output, so the TV doesn't switch modes when Porpoise opens. 1080p is the quickest; 1440p and 4K are "
                "sharper on a 4K TV with a high internal resolution. Takes effect the next time Porpoise starts.",
                &t.output_res, 0, {"Match the PS5", "1080p", "1440p", "4K"});
+    if (!per_game)
+        choice("refresh_mode", "Refresh Rate",
+               "Fixed 120 Hz: with the PS5 at 1440p or 4K on a 120 Hz TV, Porpoise runs at 120 Hz and Frame "
+               "Generation shows a 60 fps game at 120; the PS5's VRR stays off while Porpoise runs. VRR: each frame "
+               "shows the moment it's ready, with no judder when a game dips below full speed, up to 120 Hz; turn on "
+               "VRR and Apply to Unsupported Games in the PS5's Screen and Video settings. With Frame Generation on, "
+               "Porpoise keeps an even 120 Hz beat for it. Takes effect the next time Porpoise starts.",
+               &t.refresh_mode, 0, {"Fixed 120 Hz", "VRR (Beta)"});
+    if (!per_game)
+    {
+        /* What the TV is doing, as the frame pacing measured it. */
+        const double hz = porpoise::pacer::display_rate_hz();
+        SettingRow r;
+        r.section = section;
+        r.label = tr("Display");
+        r.help = tr("What your TV is running at. 120 Hz needs the PS5's Video Output resolution at 1440p or 4K "
+                    "and a 120 Hz TV. VRR needs Refresh Rate set to VRR, and VRR with Apply to Unsupported Games "
+                    "on in the PS5's Screen and Video settings.");
+        r.values = {porpoise::pacer::display_vrr() ? (porpoise::vk::own_high_rate() ? tr("VRR, up to 120 Hz")
+                                                                                     : tr("VRR, up to 60 Hz"))
+                    : hz > 100.0                    ? tr("120 Hz")
+                    : hz > 0.0                      ? tr("60 Hz")
+                                                    : tr("Not measured yet")};
+        rows_.push_back(r);
+    }
 #endif
 #ifndef PORPOISE_DESKTOP
     toggle("frame_gen", "Frame Generation (beta)",
-           "Makes a frame between each two of the game's: a 30 fps game is shown at 60, and with the PS5 set to "
-           "120 Hz a 60 fps game at 120. Adds a little lag and can smear fast motion. Needs V-Sync.",
+           "Makes a frame between each two of the game's: a 30 fps game is shown at 60, and at 120 Hz (see "
+           "Display) a 60 fps game at 120. Adds a little lag and can smear fast motion. Needs V-Sync, or Refresh Rate set to VRR.",
            &t.frame_gen);
     toggle("fg_steady30", "Steady 30 FPS",
            "With Frame Generation on, the game's own frames are shown at an even 30 a second and frame generation "
            "fills in the rest, for a steady 60. For games that swing between 30 and 60. The game still runs at full "
            "speed, but this doesn't make a slow game faster. Leave it off for games that hold 60.",
            &t.fg_steady30);
+    choice("fg_method", "Frame Generation Method",
+           "Porpoise: Porpoise's own frame generation (AMD FSR 3's optical flow). Lossless Scaling: the frame "
+           "generation from Lossless Scaling on PC, ported by swordpdf. Copy Lossless.dll from your own Lossless "
+           "Scaling folder (Steam) to /data/porpoise/lossless; nothing of Lossless Scaling comes with Porpoise. It "
+           "makes one frame between two of the game's. Takes effect with the next game.",
+           &t.fg_method, 0, {"Porpoise", "Lossless Scaling (Beta)"});
+    {
+        const std::string why = porpoise::vk::lsfg_status();
+        if (!why.empty() && t.fg_method == 1)
+            rows_.back().help += "  " + tr(why);
+    }
+    if (!per_game && t.fg_method == 1)
+    {
+        SettingRow r;
+        r.section = section;
+        r.label = tr("Import Lossless.dll from USB");
+        r.help = tr("Copies Lossless.dll from a USB drive (its top folder, or a Lossless Scaling folder on it) to "
+                    "/data/porpoise/lossless. Copy it onto the drive from your own Lossless Scaling's folder on PC "
+                    "(Steam: right-click Lossless Scaling, Manage, Browse local files).");
+        r.values = {tr("Import\xE2\x80\xA6")};
+        r.action = kRowImportLossless;
+        rows_.push_back(r);
+    }
+    choice("fg_flow", "Frame Generation Quality",
+           "How closely Frame Generation follows motion. Best looks at every pixel. Fast looks at half as many, which "
+           "costs the GPU much less and is hard to tell apart at 4K. Auto: Fast above 1440p, Best below; Best always on a PS5 Pro.",
+           &t.fg_flow, 0, {"Auto", "Best", "Fast"});
 #endif
     choice("wide", "Widescreen",
            "Auto: 16:9 for a game with a widescreen code or a 16:9 option of its own, 4:3 for the rest. On: the same, "
@@ -518,7 +693,38 @@ void App::add_game_rows(Settings &t, bool per_game)
         r.text_value = &t.border;
         rows_.push_back(r);
     }
-    toggle("fps_overlay", "FPS Overlay", "Shows the frame rate in the corner while you play.", &t.fps_overlay);
+    {
+        /* Crop: trims an edge of the game's picture, then fills the screen
+         * with what's left (thin black bars some games draw, or a border). */
+        static const std::vector<std::string> kCrop = {
+            "Off", "0.5%", "1%", "1.5%", "2%", "2.5%", "3%", "3.5%", "4%", "4.5%", "5%",
+            "5.5%", "6%", "6.5%", "7%", "7.5%", "8%", "8.5%", "9%", "9.5%", "10%"};
+        choice("crop_left", "Crop Left", "Trims the left edge of the picture. The in-game menu shows it as you change it.",
+               &t.crop_left, 0, kCrop);
+        choice("crop_right", "Crop Right", "Trims the right edge of the picture.", &t.crop_right, 0, kCrop);
+        choice("crop_top", "Crop Top", "Trims the top edge of the picture.", &t.crop_top, 0, kCrop);
+        choice("crop_bottom", "Crop Bottom", "Trims the bottom edge of the picture.", &t.crop_bottom, 0, kCrop);
+        toggle("crop_overscan", "Trim the Game's Black Edges",
+               "Dolphin hides the black borders some games draw at the edges.", &t.crop_overscan);
+    }
+    if (!per_game)
+    {
+        choice("ps5_model", "Console",
+               "Which PS5 this is. On a PS5 Pro, Auto Boost uses a game's PS5 Pro picks where it has them: "
+               "usually a higher internal resolution, since the Pro's GPU has room for it. Auto asks the console.",
+               &t.ps5_model, 0, {"Auto", "PS5", "PS5 Pro"});
+        const std::string &model = porpoise::console::model();
+        rows_.back().help += "  " + (model.empty() ? tr("This console didn't say which model it is.")
+                                                   : trf("This console: {model} ({kind}).",
+                                                         {{"model", model},
+                                                          {"kind", porpoise::console::is_pro() ? "PS5 Pro" : "PS5"}}));
+    }
+    choice("fps_overlay", "FPS Counter",
+           "Shows the frame rate in the corner while you play. Advanced adds a chart of each frame's time, the "
+           "resolution and what Frame Generation is doing.",
+           &t.fps_overlay, 0, {"Off", "On", "Advanced"});
+    choice("fps_position", "FPS Counter Position", "Where the FPS counter sits, clear of what a game shows there.",
+           &t.fps_position, 0, {"Top Left", "Top Center", "Top Right", "Bottom Left", "Bottom Center", "Bottom Right"});
     toggle("vsync", "V-Sync",
            "Shows every frame on the TV's own refresh, for the smoothest motion. Off times frames with Porpoise's "
            "own clock instead.",
@@ -531,12 +737,25 @@ void App::add_game_rows(Settings &t, bool per_game)
      * options first; Advanced Options shows the rest (a view, the same for
      * every game). */
     header("Enhancements");
-    const bool advanced = settings_->enh_advanced;
+    const bool advanced = true; /* 4.5: every enhancement shown, under its tab */
     choice("resolution", "Internal Resolution", "How sharp games render. Higher is sharper and can slow some games.",
            &t.resolution, 1, {"1x (480p)", "2x (720p)", "3x (1080p)", "4x (1440p)",
             "5x (1800p)", "6x (4K)"});
+#ifndef PORPOISE_DESKTOP
+    toggle("dynamic_res", "Dynamic Resolution",
+           "When the game slows down because of the graphics, the internal resolution steps down a notch, and back "
+           "up once there's room again. A game held back by its own work (not the graphics) is left as it is.",
+           &t.dynamic_res);
+#endif
     choice("antialiasing", "Anti-Aliasing", "Smooths jagged edges. SSAA is the sharpest and the heaviest.",
            &t.antialiasing, 0, {"Off", "2x MSAA", "4x MSAA", "8x MSAA", "2x SSAA", "4x SSAA", "8x SSAA"});
+#ifndef PORPOISE_DESKTOP
+    choice("smaa", "SMAA",
+           "Smooths jagged edges on the finished picture, far cleaner than Smooth Edges (FXAA) and much cheaper than "
+           "MSAA or SSAA. Works with any Screen Filter and with Frame Generation. Ultra finds more edges for a little "
+           "more work.",
+           &t.smaa, 0, {"Off", "SMAA", "SMAA Ultra"});
+#endif
     choice("anisotropy", "Anisotropic Filtering", "Sharper textures on floors and walls seen at an angle.",
            &t.anisotropy, 0, {"1x", "2x", "4x", "8x", "16x"});
     choice("screen_filter", "Screen Filter",
@@ -545,27 +764,20 @@ void App::add_game_rows(Settings &t, bool per_game)
            "TV's shadow mask, an aperture grille, or a sharp LCD.",
            &t.screen_filter, 0,
            {"Smooth", "Sharp", "Sharpen (CAS)", "CRT", "Arcade CRT", "VHS", "Soft VHS", "8-Bit", "Pocket", "Scanlines",
-            "Shadow Mask", "LCD", "FSR 1", "16-Bit", "NTSC Composite", "Aperture Grille", "Smooth Edges (FXAA)"});
+            "Shadow Mask", "LCD", "FSR 1", "16-Bit", "NTSC Composite", "Aperture Grille", "Smooth Edges (FXAA)",
+            "Smooth Edges + Sharpen", "FSR 1 + Smooth Edges"});
     rows_.back().help += " " + tr("FSR 1: AMD's upscaler brings the game's picture up to the TV's resolution with "
                                   "clean edges; Filter Strength sets its sharpening. Best with an internal resolution "
                                   "below the output's.") +
                             " " + tr("Smooth Edges (FXAA): softens jagged edges at almost no cost, for when Anti-Aliasing "
-                                     "slows a game down.");
+                                     "slows a game down.") +
+                            " " + tr("The two together: Smooth Edges + Sharpen smooths jagged edges and keeps textures "
+                                     "crisp; FSR 1 + Smooth Edges smooths the edges after FSR 1 brings the picture up "
+                                     "to the TV's resolution.");
     choice("filter_strength", "Filter Strength", "How strong the screen filter is.", &t.filter_strength, 1,
            {"10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"});
     choice("bloom", "Extra Bloom", "A soft glow around the brightest parts of the picture, on top of the game's own.",
            &t.bloom, 0, {"Off", "Low", "Medium", "High"});
-    {
-        SettingRow r;
-        r.section = section;
-        r.key = "enh_advanced";
-        r.label = tr("Advanced Options");
-        r.help = tr("Shows every enhancement: color, texture filtering, resampling, lighting, fog, texture packs "
-                    "and the game's own graphics mods.");
-        r.bool_value = &settings_->enh_advanced;
-        r.values = {tr("Off"), tr("On")};
-        rows_.push_back(r);
-    }
     if (advanced)
     {
         static const std::vector<std::string> kAdjust = {"-5", "-4", "-3", "-2", "-1", "0",
@@ -621,8 +833,6 @@ void App::add_game_rows(Settings &t, bool per_game)
 #endif
     choice("texture_cache", "Texture Cache Accuracy", "Safe fixes some games' text and effects; Fast is quickest.",
            &t.texture_cache, 0, {"Fast", "Middle", "Safe"});
-    toggle("crop_overscan", "Crop Overscan", "Hides the black borders some games draw at the edges.",
-           &t.crop_overscan);
     toggle("skip_dupes", "Skip Duplicate Frames", "Saves work when a game shows the same frame twice.",
            &t.skip_dupes);
 
@@ -648,6 +858,10 @@ void App::add_game_rows(Settings &t, bool per_game)
     choice("volume", "Game Volume", "Volume of the game's sound.", &t.volume, 0,
            {"0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"});
     toggle("muted", "Mute Game", "Silences the game.", &t.muted);
+    toggle("audio_surround", "Surround Sound",
+           "Decodes 5.1 Dolby Pro Logic II surround sound (requires Sound Preset other than Classic). On Wii, sets "
+           "console sound to Surround; some Nintendo games also need Accurate Audio.",
+           &t.audio_surround);
     toggle("dsp_accurate", "Accurate Audio",
            "Dolphin's exact sound chip (LLE) instead of its fast one: fixes missing or wrong sound in a few games, but "
            "needs much more of the processor. Best turned on for one game.",
@@ -699,8 +913,101 @@ void App::add_game_rows(Settings &t, bool per_game)
            "Wii Speak.",
            &t.microphone);
 
-    header("Controls");
+    if (!per_game)
     {
+        /* The controllers and what each is doing now (ui_app_controllers.cpp):
+         * the rows' values follow the devices while the section is open. */
+        header("Controllers & Accessories");
+        {
+            SettingRow r;
+            r.section = section;
+            r.label = tr("Add a Controller");
+            r.help = tr("Every way to play and how to set each one up: DualSense, real Wii Remotes, Nintendo "
+                        "controllers by cable or wireless, and your phone.");
+            r.values = {tr("Open\xE2\x80\xA6")};
+            r.action = kRowControllers;
+            r.folder = kAddControllerItem;
+            rows_.push_back(r);
+        }
+        {
+            SettingRow r;
+            r.section = section;
+            r.label = tr("Controller Test & Diagnostics");
+            r.help = tr("Every controller and accessory, what it's doing now, a live test of its buttons, sticks, "
+                        "motion and IR pointer, and what to do when something doesn't work. No game needed.");
+            r.values = {tr("Open\xE2\x80\xA6")};
+            r.action = kRowControllers;
+            r.folder = 1;
+            rows_.push_back(r);
+        }
+        static const char *const kDevices[8] = {"DualSense",    "Mayflash DolphinBar W010", "Wii Remote 1",
+                                                "Wii Remote 2", "Wii Remote 3",             "Wii Remote 4",
+                                                "Switch 2 GameCube Controller", "USB Bluetooth Adapter"};
+        const std::string present = controllers_present();
+        ctl_rows_present_ = present;
+        for (int i = 0; i < 8; ++i)
+        {
+            /* the DolphinBar and its Remotes, the GameCube controller, a Bluetooth adapter: only while
+             * plugged in */
+            const int item = i >= 6 ? i + 1 : i;
+            if (present.find(char('a' + item)) == std::string::npos)
+                continue;
+            SettingRow r;
+            r.section = section;
+            r.label = i == 6 ? tr(porpoise::ns2gc::model_name(porpoise::ns2gc::status().model)) : tr(kDevices[i]);
+            r.help = i == 0   ? tr("The DualSense controllers on the console. Cross opens their live test.")
+                     : i == 1 ? tr("The Mayflash DolphinBar (USB 057E:0306, mode 4). Cross opens its details and "
+                                   "the diagnosis.")
+                     : i == 6 ? tr("A Nintendo controller by USB cable (the Switch 2's GameCube or Pro "
+                                   "Controller, a Switch Pro Controller, or an 8BitDo adapter set to Switch): player 1's "
+                                   "GameCube controller in games, beside the DualSense. Cross opens its live test.")
+                     : i == 7 ? tr("A USB Bluetooth adapter for the Switch 2's GameCube controller without its "
+                                   "cable: press the SYNC button on top of the controller. Cross opens its details.")
+                              : tr("A Wii Remote through the DolphinBar, with its attachment (Nunchuk, Classic "
+                                   "Controller, MotionPlus). Cross opens its live test.");
+            r.live = i;
+            r.values = {controller_row_value(i, nullptr)};
+            r.action = kRowControllers;
+            r.folder = item; /* the test screen's list: the GameCube controller and the adapter after the speaker */
+            rows_.push_back(r);
+        }
+        /* with a DolphinBar plugged in (or real Remotes chosen, so it can be undone) */
+        if (present.find('b') != std::string::npos || t.wii_source)
+        choice("wii_source", "Wii Remotes",
+               "DualSense: your controller plays the Wii Remote. Real Wii Remotes: original Wii Remotes and Wii Remote "
+               "Plus through a Mayflash DolphinBar (mode 4) in a USB port, up to four, with their own Nunchuk, Classic "
+               "Controller, MotionPlus, pointer and motion; the DualSense still opens Porpoise's menu. A Remote is "
+               "found when it's connected to the DolphinBar. Applies when the game starts or this changes.",
+               &t.wii_source, 0, {"DualSense", "Real Wii Remotes (DolphinBar)"});
+        if (present.find('b') != std::string::npos)
+        toggle("real_wiimote_speaker", "Real Wii Remote Speakers",
+               "The speakers of real Wii Remotes (DolphinBar), in games and the speaker test. Off: no sound data is "
+               "sent to them at all. The TV's sound and the DualSense's speaker stay as they are.",
+               &t.real_wiimote_speaker);
+        toggle("bt_adapter", "USB Bluetooth Adapter",
+               "Use a USB Bluetooth adapter for the Switch 2's controllers without a cable: the GameCube controller, "
+               "the Pro Controller and Joy-Con 2 (one held sideways, or a pair). An adapter another app is already "
+               "using is left alone. Turning it off applies the next time Porpoise starts.",
+               &t.bt_adapter);
+        toggle("phone_pointer", "Phone as Wii Remote",
+               "Your phone as a Wii Remote: scan the code with its camera, on the same Wi-Fi as the PS5. It points, "
+               "its buttons are the Remote's, and tilting or swinging it is felt by the game. Turned sideways it "
+               "plays games that hold the Remote that way.",
+               &t.phone_pointer);
+        if (t.phone_pointer)
+        {
+            SettingRow r;
+            r.section = section;
+            r.label = tr("Connect a Phone");
+            r.help = tr("Shows the code to scan with your phone's camera. Up to four phones, one for each player.");
+            r.values = {tr("Show the Code\xE2\x80\xA6")};
+            r.action = kRowControllers;
+            r.folder = kPhoneConnectItem;
+            rows_.push_back(r);
+        }
+    }
+
+    header("Controls");    {
         std::vector<std::string> layouts = {"GameCube", "PlayStation"};
         for (int i = 1; i <= Settings::kPresets; ++i)
             layouts.push_back(trf("My Layout {n}", {{"n", std::to_string(i)}}));
@@ -753,6 +1060,10 @@ void App::add_game_rows(Settings &t, bool per_game)
     choice("quick_slot", "Quick Save Buttons", kQuickSlotHelp, &t.quick_slot, 0, kQuickSlotValues);
     choice("turbo", "Turbo Button", kTurboHelp, &t.turbo, 0, kTurboValues);
     choice("trigger_feel", "Trigger Click", kTriggerFeelHelp, &t.trigger_feel, 0, kTriggerFeelValues);
+    choice("trigger_press", "Trigger Press Point",
+           "How far L2 and R2 go down before they count as a button press. Further keeps a light touch from "
+           "pressing them; the GameCube's analog L and R still follow the whole trigger.",
+           &t.trigger_press, 0, {"Light Touch", "A Quarter", "Halfway", "Three Quarters"});
     if (!per_game)
     {
         static const char *const kLightRows[4] = {"Light Bar, Player 1", "Light Bar, Player 2", "Light Bar, Player 3",
@@ -774,13 +1085,21 @@ void App::add_game_rows(Settings &t, bool per_game)
     }
 
     header("Wii Remote");
+    if (per_game) /* everywhere else it's in Controllers & Accessories */
+    choice("wii_source", "Wii Remotes",
+           "DualSense: your controller plays the Wii Remote. Real Wii Remotes: original Wii Remotes and Wii Remote "
+           "Plus through a Mayflash DolphinBar (mode 4) in a USB port, up to four, with their own Nunchuk, Classic "
+           "Controller, MotionPlus, pointer and motion; the DualSense still opens Porpoise's menu. A Remote is "
+           "found when it's connected to the DolphinBar. Applies when the game starts or this changes.",
+           &t.wii_source, 0, {"DualSense", "Real Wii Remotes (DolphinBar)"});
     {
         SettingRow r;
         r.section = section;
-        r.label = tr("Wii Remote Setup");
-        r.help = tr("Beta. Pick the Wii controller, then point at the middle and two corners of your screen: the "
-                    "pointer then matches your screen and how far you sit from it.");
-        r.values = {t.wii_screen_x > 0 ? tr("Measured") : tr("Start\xE2\x80\xA6")};
+        r.label = tr("Controller Hub");
+        r.help = tr("Pick your main controller (the Wii Remote) and a second one (the Nunchuk), then calibrate the "
+                    "pointer with five points, try it in Test & Tune, and keep it all as a template.");
+        r.values = {t.wii_move ? tr("PlayStation Move")
+                               : t.wii_screen_x > 0 ? tr("Calibrated") : tr("Start\xE2\x80\xA6")};
         r.action = kRowWiiSetup;
         rows_.push_back(r);
     }
@@ -793,25 +1112,25 @@ void App::add_game_rows(Settings &t, bool per_game)
             const Settings::WiiPreset &w = t.wii_presets[i];
             presets.push_back(std::to_string(i + 1) + ": " + (w.used ? tr(names[std::size_t(w.name)]) : tr("empty")));
         }
-        choice("wii_preset", "Wii Preset",
-               "A whole Wii Remote set-up kept under a name: made in the setup's Fine-tune page (Advanced).",
+        choice("wii_preset", "Wii Template",
+               "A whole Wii controller setup kept under a name: saved from Wii Controllers (Save as template).",
                &t.wii_preset, 0, presets);
     }
     if (per_game)
         toggle("wii_setup_ask", "Setup Before This Game",
-               "Shows the Wii Remote Setup when this game starts; Triangle there plays straight away.",
+               "Shows the Controller Hub when this game starts; Triangle there plays straight away.",
                &t.wii_setup_ask, "Don't Show", "Show");
     else
         toggle("wii_setup_ask", "Setup Before Each Wii Game",
-               "Shows the Wii Remote Setup when a Wii game starts; Triangle there plays straight away. A game "
+               "Shows the Controller Hub when a Wii game starts; Triangle there plays straight away. A game "
                "can have its own choice in its settings.",
                &t.wii_setup_ask, "Don't Show", "Show");
     {
         SettingRow r;
         r.section = section;
         r.label = tr("How to Hold It");
-        r.help = tr("Beta: a picture of the DualSense as each Wii controller, how to hold it and what every button "
-                    "does. Wii motion controls are still being tuned.");
+        r.help = tr("A picture of the DualSense as each Wii controller, how to hold it and what every button "
+                    "does.");
         r.values = {tr("Show\xE2\x80\xA6")};
         r.action = kRowWiiGuide;
         rows_.push_back(r);
@@ -819,11 +1138,30 @@ void App::add_game_rows(Settings &t, bool per_game)
     choice("wii_controller", "Wii Controller",
            "How a Wii game sees your DualSense. Remote + Nunchuk: the Nunchuk on the left stick and L1 / L2. Remote: "
            "held pointing at the TV, with its motion. Sideways: held like an NES pad, tilt to steer. Two "
-           "controllers (beta): the second DualSense is the Nunchuk. Otherwise every other controller is another "
+           "controllers: the second DualSense is the Nunchuk. Otherwise every other controller is another "
            "player's own Wii Remote, with its own pointer and motion.",
            &t.wii_controller, 0, {"Remote + Nunchuk", "Remote", "Remote Sideways", "Classic Controller",
-                                  "Two Controllers (Alpha)", "GameCube Controller"});
+                                  "Two Controllers", "GameCube Controller"});
     rows_.back().help += " " + tr(kGameCubeOnWiiHelp);
+    toggle("wii_move", "PlayStation Move",
+           "Your PlayStation Move is player 1's Wii Remote: point with it, Move is A, T is B, Cross 1, Circle 2, "
+           "Start +, Select -, PS Home. Hold Square a moment, still, to center the pointer (it also clears the "
+           "gyroscope's drift). Calibrate once in the Controller Hub so the pointer fits your screen. The DualSense "
+           "is the Nunchuk.",
+           &t.wii_move);
+    {
+        std::vector<std::string> colors;
+        for (int i = 0; i < porpoise::move::kBallColors; ++i)
+            colors.push_back(porpoise::move::ball_name(i));
+        choice("move_color", "Move Ball Color",
+               "The color the Move's ball lights up in. The PS3 Eye looks for that color only, so pick one your room "
+               "doesn't have.",
+               &t.move_color, 0, colors);
+    }
+    toggle("ps3_eye", "PS3 Eye Camera",
+           "Looks for a PS3 Eye on the PS5's own USB ports, every few seconds, so you can plug it in or out at any "
+           "time; the island and the menu say what it sees. It needs your jailbreak's ELF loader.",
+           &t.ps3_eye);
     choice("wii_buttons_use", "Wii Buttons",
            "Which buttons the Wii controllers use: Porpoise's, or one of your own two sets, made in Controls > "
            "Customize Buttons (L1 / R1 to each Wii controller). A game can have its own.",
@@ -849,12 +1187,12 @@ void App::add_game_rows(Settings &t, bool per_game)
            &t.wii_motion_plus, 0, {"Auto", "On", "Off"});
 
     header("Emulation");
-    choice("cpu_clock", "CPU Clock", "Overclocking can smooth a game that slows down. 100% is the real console.",
-           &t.cpu_clock, 0, {"50%", "60%", "70%", "80%", "90%", "100%", "150%", "200%", "250%", "300%"});
     toggle("fast_float", "Riptide Boost (beta)",
            "Speeds up the emulated processor's 3D math. Up to twice as fast in CPU-heavy games. Turn it off if a "
            "game misbehaves. Applies when the game starts.",
            &t.fast_float);
+    choice("cpu_clock", "CPU Clock", "Overclocking can smooth a game that slows down. 100% is the real console.",
+           &t.cpu_clock, 0, {"50%", "60%", "70%", "80%", "90%", "100%", "150%", "200%", "250%", "300%"});
     toggle("dual_core", "Dual Core", "Faster. Turn it off for a game that freezes or glitches.", &t.dual_core);
 #ifndef PORPOISE_DESKTOP /* the PS5's own */
     toggle("own_cores", "Emulator on Its Own Cores",
@@ -1040,6 +1378,14 @@ void App::build_settings()
            &draft_.auto_search);
     rows_.back().rescan = true;
 #endif
+    toggle("auto_picks", "Porpoise's Picks",
+           "A game with settings tested on PS5 gets them the first time you play it (and when they're updated), "
+           "unless you've changed its settings yourself. Riptide Boost is never turned on by this.",
+           &draft_.auto_picks);
+    toggle("hide_duplicates", "Hide Duplicate Games",
+           "A game you keep in two files (an ISO and an RVZ of it, say) shows once: the one you played last. A "
+           "game on two discs still shows both.",
+           &draft_.hide_duplicates);
     for (std::size_t i = 0; i < draft_.folders.size(); ++i)
     {
         SettingRow r;
@@ -1122,6 +1468,10 @@ void App::build_settings()
     toggle("download_info", "Download Game Info",
            "Descriptions, developers, release dates and disc art from GameTDB.com, for Details.",
            &draft_.download_info);
+    action("Get Covers and Info Now",
+           "Looks on GameTDB.com now for the covers and game info Porpoise doesn't have yet, whatever the two "
+           "settings above say. Needs the console online.",
+           "Get Now", kRowCoversNow);
     action("Download Covers Again",
            "Gets every game's cover, box and disc art from GameTDB.com again, in place of what Porpoise has (your "
            "own art too). For art that downloaded wrong or cut short. Needs the console online.",
@@ -1220,9 +1570,23 @@ void App::build_settings()
         r.label = tr("Theme");
         r.help = tr(th().about);
         r.int_value = &draft_.ui_theme;
-        for (int i = 0; i < kThemes; ++i)
+        for (int i : kOfferedThemes)
+        {
+            r.order.push_back(i);
             r.values.push_back(tr(theme(i).name));
+        }
         rows_.push_back(r);
+    }
+    if (draft_.ui_theme == int(ThemeId::Glass))
+    {
+        choice("ui_mode", "Mode",
+               "Dark: the room lit by your game's colors. OLED Black: true black around the glow, for OLED TVs. "
+               "Light: frosted white glass for a bright room.",
+               &draft_.ui_mode, {"Dark", "OLED Black", "Light"});
+        choice("glass_layout", "Library",
+               "Cover Flow: your games as cases in a row, the chosen one in front. Rows: a grid of cases, the "
+               "chosen one's details beside them.",
+               &draft_.glass_layout, {"Cover Flow", "Rows"});
     }
     if (th().palettes)
     {
@@ -1266,7 +1630,7 @@ void App::build_settings()
     if (draft_.ui_theme == int(ThemeId::StarCube))
         choice("sc_games", "Games Page", "Star Cube's Games Page: your games as spinning discs, or as covers.",
                &draft_.sc_games, {"Discs", "Covers"});
-    else
+    else if (draft_.ui_theme == int(ThemeId::Revolution))
     {
         static const char *const kHelp[10] = {
             "Cover Flow: the boxes in a row, the chosen one in front.",
@@ -1279,13 +1643,10 @@ void App::build_settings()
             "Helix: the boxes climbing around a turning column.",
             "Spines: your cases side by side on a shelf, spine out; the chosen one comes out to show its cover.",
             "Spotlight: one game at a time over its own art, with what's known about it; the rest in a strip below."};
+        choice("case_style", "Game Cases", "Realistic shows each case as a real one: molded plastic, the cover under clear film, light that moves as it turns. Classic is the flat case from before.",
+               &draft_.case_style, {"Realistic", "Classic"});
         choice("lib_view", "Library View", kHelp[std::clamp(draft_.lib_view, 0, 9)], &draft_.lib_view,
                {"Cover Flow", "Wheel", "Disc Flow", "Shelf", "Box", "List", "Stack", "Helix", "Spines", "Spotlight"});
-        choice("recent_style", "Recently Played",
-               "The games you played last, along the bottom of the library; Down goes to them. Dock: a glass bar "
-               "with the game's name. Floating: the boxes on their own, the chosen one growing like a dock's "
-               "icons. Discs: their discs, the chosen one spinning.",
-               &draft_.recent_style, {"Off", "Dock", "Floating", "Discs"});
     }
     if (draft_.ui_theme != int(ThemeId::StarCube))
     {
@@ -1311,13 +1672,13 @@ void App::build_settings()
         choice("sound_set", "Sound Set", "How the menus sound: Crisp, Soft or Porpoise's original sounds.",
                &draft_.sound_set, {"Crisp", "Soft", "Porpoise"});
     }
-    action("Reset All Settings", "Every setting back to how Porpoise ships. Games, folders and saves stay.",
-           "Reset\xE2\x80\xA6", kRowResetAll);
-    action("Reinitialize Porpoise",
-           "A fresh start: Porpoise opens as it did the first time and you choose a theme again. Games, folders, "
-           "memory cards, saves and save states stay.",
-           "Reinitialize\xE2\x80\xA6", kRowReinitialize);
-
+    toggle("menu_haptics", "Controller Ticks",
+           "A light tick on the DualSense as a menu follows your finger on the touch pad.",
+           &draft_.menu_haptics);
+    choice("ingame_menu", "In-Game Menu",
+           "How the menu over a game looks. Wide Panel: the actions beside large save state previews. Dock: a row "
+           "of buttons along the bottom, the game in view. Compact: the narrow panel.",
+           &draft_.ingame_menu, {"Wide Panel", "Dock", "Compact"});
     header("Screenshots");
     {
         if (shots_total_ < 0)
@@ -1362,7 +1723,25 @@ void App::build_settings()
            &draft_.big_prompts);
 
     header("About");
-    info("Porpoise (DolphinPS5)", build_label(), "A GameCube and Wii emulator for PS5, powered by Dolphin.");
+    info("Porpoise", build_label(), "A GameCube and Wii emulator for PS5, powered by Dolphin.");
+    toggle("debug_log_folder", "Debug Logs",
+           "Keeps logs in /data/porpoise/debug, nothing sent anywhere: Porpoise's own, crashes, the Controller Hub's "
+           "motion, and each game you play in a folder of its own. Save a Report gathers the newest.",
+           &draft_.debug_logs);
+    toggle("perf_profile", "Performance Profiler",
+           "For a report on a slow game: notes where the PS5's CPU spends its time while you play, in the debug "
+           "logs. It costs a little speed. Takes effect when Porpoise starts again; turn it off after.",
+           &draft_.perf_profile);
+    {
+        SettingRow r;
+        r.section = section;
+        r.label = tr("Report a Bug");
+        r.help = tr("Cross gathers Porpoise's logs into /data/porpoise/reports (and onto a USB drive, when one is "
+                    "in). Share them in the Discord's bug reports with the game and what happened.");
+        r.values = {tr("Save a Report\xE2\x80\xA6")};
+        r.action = kRowSendReport;
+        rows_.push_back(r);
+    }
     {
         SettingRow r;
         r.section = section;
@@ -1407,11 +1786,15 @@ void App::build_settings()
                 if (bios_found_.find(one) == std::string::npos)
                     bios_found_ += (bios_found_.empty() ? "" : ", ") + one;
             }
+            segaboot_found_ = !porpoise::bios::find_segaboot(data_dir_ + "/bios").empty();
         }
         info("GameCube BIOS", bios_found_.empty() ? tr("None") : bios_found_,
              "Your console's own BIOS (IPL.bin), for the boot animation: put it in "
              "/data/porpoise/bios, under any name. NTSC plays US and Japanese games, PAL European ones. Porpoise "
              "includes none.");
+        info("Triforce SegaBoot", segaboot_found_ ? tr("Found") : tr("None"),
+             "The arcade board's own firmware (segaboot.gcm), for the arcade games' test menu: put your own in "
+             "/data/porpoise/bios. The games play without it. Porpoise includes none.");
     }
     /* Help and the community: the RIPALDA Discord (bug reports go there now),
      * with a code to scan beside it. */
@@ -1422,27 +1805,45 @@ void App::build_settings()
            "Cross checks what Porpoise can see and do on this console - the jailbreak, its folder, drives, games, "
            "the last game's speed - and saves the results with the logs, to share on the Discord.",
            "Run\xE2\x80\xA6", kRowDiagnostic);
+#ifndef PORPOISE_DESKTOP
+    action("Share Shader Lists",
+           "Copies every game's shader list to a USB drive (Porpoise Shader Lists). Shared on the Discord or "
+           "GitHub, they're added to the lists Porpoise downloads, so games stop stuttering the first time for "
+           "everyone. They hold no saves or personal data.",
+           "Copy\xE2\x80\xA6", kRowShareShaders);
+#endif
+
+    /* Credits: one row that opens them; Ruben first, his mark beside his name. */
     {
         SettingRow r;
         r.section = section;
-        r.label = tr("Report a Bug");
-        r.help = tr("Cross gathers Porpoise's logs into /data/porpoise/reports (and onto a USB drive, when one is "
-                    "in). Share them in the Discord's bug reports with the game and what happened.");
-        r.values = {tr("Save a Report\xE2\x80\xA6")};
-        r.action = kRowSendReport;
+        r.label = tr("Credits");
+        r.help = credits_open_ ? tr("Everyone who made Porpoise possible. Cross folds them away again.")
+                               : tr("Everyone who made Porpoise possible: Cross shows them.");
+        r.values = {credits_open_ ? tr("Hide") : tr("Show")};
+        r.action = kRowCredits;
         rows_.push_back(r);
     }
-
-    /* Credits: Ruben first, his mark beside his name. */
+    const std::size_t credits_at = rows_.size();
     info("Created By", "Ruben (@elripalda)", "Porpoise, its menus, music and sounds: Ruben. @elripalda - ripalda.dev");
     info("Website", "ripalda.dev", "Ruben's projects, news and downloads, with links to the Discord and more.");
-    info("Music and Sounds", "@elripalda", "The menu music and sound effects, made for Porpoise by Ruben.");
+    info("Music and Sounds", "@elripalda", "The legacy looks' menu music and the sound effects, made for Porpoise by Ruben.");
+    info("Menu Music", "LOiME", "\"Soundscape\", the new look's menu music.");
+    info("PlayStation Move", "REXCRAFT88",
+         "His Move Studio work shaped Porpoise's Move calibration: centering held still clears the gyroscope's "
+         "drift, the Move starts fresh when it reconnects, the pointer snaps to the middle, the setup's center "
+         "carries into the game, and the PS3 Eye looks for the ball's own color and leaves out the room's other "
+         "lights. Players 2 to 4's Moves and every Navigation controller connect through his Move Management, "
+         "read with his input client. github.com/REXCRAFT88");
     info("Dolphin on PS5", "Mihawk (mihawk-99)",
          "Mihawk (mihawk-99) brought the Dolphin core to the PS5. Porpoise is built on his port of Dolphin and "
          "RetroArch.");
     info("Frame Generation", "swordpdf",
          "ps5-framegen by swordpdf, from PS5SX2 and RPCS3-PS5, with AMD FidelityFX FSR 3's optical flow (GPL v3; "
          "shaders MIT).");
+    info("Wii Remotes and Switch 2 Controller", "CroCop86",
+         "CroCop86's Porpoise fork brought real Wii Remotes through a Mayflash DolphinBar, the Controllers & "
+         "Accessories page, and the Switch 2's GameCube controller by USB and Bluetooth. github.com/CroCop86");
     info("Controller Art", "Zacksly",
          "PS5 Button Icons and Controls by Zacksly - zacksly.itch.io, @_Zacksly on Twitter. CC BY 3.0, adapted for "
          "Porpoise.");
@@ -1465,10 +1866,20 @@ void App::build_settings()
     info("Trademarks", "Sony",
          "PlayStation, PS5 and DualSense are trademarks of Sony Interactive Entertainment. Porpoise is not affiliated "
          "with Sony.");
+    if (!credits_open_)
+        rows_.resize(credits_at);
+    else
+        for (std::size_t i = credits_at; i < rows_.size(); ++i)
+            rows_[i].indent = true;
+    action("Reset All Settings", "Every setting back to how Porpoise ships. Games, folders and saves stay.",
+           "Reset\xE2\x80\xA6", kRowResetAll);
+    action("Reinitialize Porpoise",
+           "A fresh start: Porpoise opens as it did the first time and you choose a theme again. Games, folders, "
+           "memory cards, saves and save states stay.",
+           "Reinitialize\xE2\x80\xA6", kRowReinitialize);
 
-    simplify_rows(false);
-    if (settings_row_ < 0 || settings_row_ >= int(rows_.size()) || rows_[std::size_t(settings_row_)].header)
-        settings_row_ = 1;
+    consolidate_rows(false);
+    settle_settings_row();
     rail_ = std::clamp(rail_, 0, std::max(0, section_count() - 1));
 }
 
@@ -1493,6 +1904,23 @@ void App::build_game_settings()
     reset.values = {tr("Reset\xE2\x80\xA6")};
     reset.action = kRowResetGame;
     rows_.push_back(reset);
+    if (game_for_)
+    {
+        /* 5.0: an easier report for a game that doesn't run right. */
+        SettingRow rep;
+        rep.section = "This Game";
+        rep.label = tr("Report This Game");
+        rep.key = "report_game";
+        rep.help = tr("Pick what's wrong with left and right. Scan the code with your phone to open a report on "
+                      "GitHub with the game, the problem and your Porpoise version filled in. Cross also saves "
+                      "Porpoise's logs to /data/porpoise/reports (and a USB drive) to attach.");
+        rep.values = {tr("Won't Start"), tr("Crashes or Freezes"), tr("Runs Slow"), tr("Looks Wrong"),
+                      tr("Sounds Wrong"), tr("Controls"),          tr("Something Else")};
+        report_kind_ = std::clamp(report_kind_, 0, int(rep.values.size()) - 1);
+        rep.int_value = &report_kind_;
+        rep.action = kRowReportGame;
+        rows_.push_back(rep);
+    }
     if (game_for_ && !game_for_->id.empty())
     {
         SettingRow art;
@@ -1547,9 +1975,8 @@ void App::build_game_settings()
     add_game_rows(game_, true);
     add_recommended_rows();
     add_cheat_rows();
-    simplify_rows(true);
-    if (settings_row_ < 0 || settings_row_ >= int(rows_.size()) || rows_[std::size_t(settings_row_)].header)
-        settings_row_ = 1;
+    consolidate_rows(true);
+    settle_settings_row();
     rail_ = std::clamp(rail_, 0, std::max(0, section_count() - 1));
 }
 
@@ -1698,6 +2125,29 @@ void App::add_recommended_rows()
             }
         }
     }
+    /* 5.0: how the game runs on PS5, from Porpoise's compatibility list. */
+    recommend::Compat compat;
+    const bool listed = recommend::compat_for(game_for_->id, compat);
+    if (listed)
+    {
+        SettingRow r;
+        r.section = "Auto Boost";
+        r.label = tr("Compatibility");
+        const std::string &st = compat.status;
+        r.values = {st == "perfect"    ? tr("Perfect")
+                    : st == "playable" ? tr("Playable")
+                    : st == "issues"   ? tr("Has Issues")
+                    : st == "slow"     ? tr("Runs Slow")
+                    : st == "broken"   ? tr("Doesn't Work")
+                                       : st};
+        std::string help = compat.note;
+        if (!compat.tested.empty())
+            help += (help.empty() ? "" : "  ") + trf("Last checked on Porpoise {version}.", {{"version", compat.tested}});
+        if (!compat.issue.empty())
+            help += (help.empty() ? "" : "  ") + trf("GitHub issue #{n}.", {{"n", compat.issue}});
+        r.help = help.empty() ? tr("From Porpoise's compatibility list.") : help;
+        out.push_back(r);
+    }
     auto add = [&](const std::string &label, const std::string &help, RecRow rec) {
         SettingRow r;
         r.section = "Auto Boost";
@@ -1740,7 +2190,10 @@ void App::add_recommended_rows()
         RecRow all;
         all.kind = RecRow::AllPicks;
         add(tr("Auto Boost"),
-            (pick.note.empty() ? tr("Settings that run this game best on PS5, as tested.") : pick.note) + "  " +
+            (pick.note.empty() ? (pick.pro ? tr("Settings that run this game best on PS5 Pro, as tested.")
+                                           : tr("Settings that run this game best on PS5, as tested."))
+                               : pick.note) +
+                "  " +
                 tr("Cross turns them all on or off."),
             all);
         for (const auto &[k, v] : pick.values)
@@ -1778,11 +2231,22 @@ void App::add_recommended_rows()
         /* Dual core turned back off by the player's own choice, not forced on. */
         if (fix.key == "CPUThread")
             rec.off_value = game_.dual_core ? "True" : "False";
-        add(label, why + tr("Dolphin's own fix for this game, on by itself. Turning it off may help speed but can bring "
-                            "back the problem it fixes."),
+        add(label,
+            why + (fix.key == "SafeTextureCacheColorSamples"
+                       ? tr("Dolphin's own fix for this game: a slower, more careful texture cache. Turning it off uses "
+                            "the fast one: often much faster on PS5, though some textures may show wrong.")
+                   : fix.key == "PageTableFastmem"
+                       ? tr("This game runs its own virtual memory. Dolphin maps it for speed, but on the PS5 few of "
+                            "its pages can be, and each change costs time. Turning this off may run the game faster "
+                            "and smooth out hitches when it loads new things. Nothing else changes.")
+                   : fix.key == "CPUThread"
+                       ? tr("Dolphin keeps this game on one core. Turning this off runs it on two, kept in step (Sync "
+                            "GPU): often faster on PS5. If the game hangs or glitches, turn it back on.")
+                       : tr("Dolphin's own fix for this game, on by itself. Turning it off may help speed but can "
+                            "bring back the problem it fixes.")),
             rec);
     }
-    if (out.size() == 1)
+    if (out.size() == (listed ? 2u : 1u))
     {
         SettingRow r;
         r.section = "Auto Boost";
@@ -1811,85 +2275,144 @@ void App::set_own_count()
             r.values = {plural(change_count(), "1 change", "{n} changes")};
 }
 
-void App::simplify_rows(bool per_game)
+void App::consolidate_rows(bool per_game)
 {
+    /* 4.5: fewer tabs, each with its parts under small headings (what were
+     * sections of their own), and every setting shown: no Show All Settings. */
+    struct TabParts
+    {
+        const char *tab;
+        std::vector<const char *> parts;
+    };
+    static const std::vector<TabParts> kMain = {
+        {"Games", {"Games", "Downloads", "Storage"}},
+        {"Video and Graphics", {"Video", "Graphics", "Textures"}},
+        {"Enhancements", {"Enhancements", "Emulation"}}, /* 5.1: its own tab: the picture first, then Riptide Boost and the clock */
+        {"Audio", {"Audio"}},
+        {"Controls", {"Controllers & Accessories", "Controls", "Wii Remote"}},
+        {"Saves and Screenshots", {"Save States", "Screenshots"}},
+        {"Console and Online", {"Console", "Online"}},
+        {"Interface", {"Interface"}},
+        {"Accessibility", {"Accessibility"}},
+        {"About", {"About"}},
+    };
+    static const std::vector<TabParts> kGame = {
+        {"This Game", {"This Game"}},
+        {"Video and Graphics", {"Video", "Graphics", "Textures"}},
+        {"Enhancements", {"Enhancements", "Emulation"}},
+        {"Auto Boost", {"Auto Boost"}},
+        {"Home Screen", {"Home Screen"}},
+        {"Cheats and Patches", {"Cheats and Patches"}},
+        {"Audio", {"Audio"}},
+        {"Controls", {"Controls", "Wii Remote"}},
+        {"Save States", {"Save States"}},
+        {"Console and Online", {"Console", "Online"}},
+    };
+    const std::vector<TabParts> &tabs = per_game ? kGame : kMain;
+
+    /* The rows of each section as it was built, in order. */
+    std::vector<std::string> order;
+    std::vector<std::vector<SettingRow>> parts;
+    for (const SettingRow &r : rows_)
+    {
+        const auto it = std::find(order.begin(), order.end(), r.section);
+        std::size_t at = std::size_t(it - order.begin());
+        if (it == order.end())
+        {
+            order.push_back(r.section);
+            parts.emplace_back();
+        }
+        if (!r.header)
+            parts[at].push_back(r);
+    }
+    auto part_rows = [&](const std::string &name) -> std::vector<SettingRow> * {
+        const auto it = std::find(order.begin(), order.end(), name);
+        return it == order.end() ? nullptr : &parts[std::size_t(it - order.begin())];
+    };
+    /* A part's heading: its old name, but the Games tab's own part says what it is. */
+    auto part_title = [](const std::string &part) {
+        return part == "Games" ? std::string("Your Games") : part == "Enhancements" ? std::string("Picture") : part;
+    };
+
+    std::vector<SettingRow> out;
+    out.reserve(rows_.size() + 24);
+    std::vector<std::string> used;
+    auto add_tab = [&](const std::string &tab, const std::vector<std::string> &names) {
+        int filled = 0;
+        for (const std::string &n : names)
+        {
+            const std::vector<SettingRow> *rows = part_rows(n);
+            filled += rows && !rows->empty() ? 1 : 0;
+        }
+        if (!filled)
+            return;
+        SettingRow h;
+        h.section = tab;
+        h.header = true;
+        out.push_back(h);
+        for (const std::string &n : names)
+        {
+            used.push_back(n);
+            std::vector<SettingRow> *rows = part_rows(n);
+            if (!rows || rows->empty())
+                continue;
+            if (filled > 1)
+            {
+                SettingRow sh;
+                sh.section = tab;
+                sh.group = n;
+                sh.subhead = true;
+                sh.label = tr(part_title(n));
+                out.push_back(sh);
+            }
+            for (SettingRow &r : *rows)
+            {
+                r.group = n;
+                r.section = tab;
+                out.push_back(r);
+            }
+        }
+    };
+    for (const TabParts &t : tabs)
+    {
+        std::vector<std::string> names;
+        for (const char *p : t.parts)
+            names.push_back(p);
+        add_tab(t.tab, names);
+    }
+    /* Anything else (Developer) keeps a tab of its own, after. */
+    for (const std::string &n : order)
+        if (std::find(used.begin(), used.end(), n) == used.end())
+            add_tab(n, {n});
+    rows_.swap(out);
+}
+
+bool App::row_stop(int i) const
+{
+    return i >= 0 && i < int(rows_.size()) && !rows_[std::size_t(i)].header && !rows_[std::size_t(i)].subhead;
+}
+
+void App::settle_settings_row()
+{
+    /* The chosen row is always one you can stop on (after a rebuild). */
     if (rows_.empty())
         return;
-    {
-        SettingRow sw;
-        sw.section = rows_.front().section;
-        sw.label = tr("Show All Settings");
-        sw.help = tr("Off: just the settings most players need. On: every setting Porpoise has, for fine-tuning. "
-                     "Hidden settings keep their values either way.");
-        sw.values = {""};
-        sw.action = kRowAllSettings;
-        sw.toggle = settings_->all_settings ? 1 : 0;
-        rows_.insert(rows_.begin() + 1, sw);
-    }
-    if (settings_->all_settings || settings_->developer)
+    settings_row_ = std::clamp(settings_row_, 0, int(rows_.size()) - 1);
+    if (row_stop(settings_row_))
         return;
-    struct Keep
-    {
-        const char *section;
-        bool all;                 /* the whole section */
-        bool actions;             /* its rows without a setting (buttons, lists) */
-        std::vector<const char *> keys;
-    };
-    static const Keep kKeep[] = {
-        {"This Game", true, true, {}},
-        {"Auto Boost", true, true, {}},
-        {"Home Screen", true, true, {}},
-        {"Cheats and Patches", true, true, {}},
-        {"Games", true, true, {}},
-        {"Video", false, false, {"output_res", "frame_gen", "fg_steady30", "wide", "fps_overlay"}},
-        {"Enhancements", false, false, {"resolution", "antialiasing", "screen_filter", "filter_strength"}},
-        {"Save States", false, false, {"quick_resume"}},
-        {"Audio", false, false, {"volume", "audio_preset"}},
-        {"Controls", false, true, {"button_layout", "rumble"}},
-        {"Wii Remote", false, true, {"wii_preset", "wii_controller", "wii_pointer"}},
-        {"Console", false, true, {"language"}},
-        {"Interface", false, false, {"ui_language", "ui_theme", "ui_palette", "menu_music_level", "menu_sounds_level"}},
-        {"Screenshots", true, true, {}},
-        {"Accessibility", true, true, {}},
-        {"About", true, true, {}},
-    };
-    auto kept = [&](const SettingRow &r) {
-        if (r.action == kRowAllSettings)
-            return true;
-        for (const Keep &k : kKeep)
+    const std::string section = rows_[std::size_t(settings_row_)].section;
+    for (int i = settings_row_; i < int(rows_.size()) && rows_[std::size_t(i)].section == section; ++i)
+        if (row_stop(i))
         {
-            if (r.section != k.section)
-                continue;
-            if (k.all)
-                return true;
-            if (r.key.empty())
-                return k.actions;
-            for (const char *key : k.keys)
-                if (r.key == key)
-                    return true;
-            return false;
+            settings_row_ = i;
+            return;
         }
-        return false;
-    };
-    (void)per_game;
-    std::vector<SettingRow> out;
-    out.reserve(rows_.size());
-    for (std::size_t i = 0; i < rows_.size(); ++i)
-    {
-        const SettingRow &r = rows_[i];
-        if (r.header)
+    for (int i = settings_row_; i >= 0; --i)
+        if (row_stop(i))
         {
-            /* A section stays when something in it does. */
-            bool any = false;
-            for (std::size_t j = i + 1; j < rows_.size() && !rows_[j].header; ++j)
-                any = any || kept(rows_[j]);
-            if (any)
-                out.push_back(r);
+            settings_row_ = i;
+            return;
         }
-        else if (kept(r))
-            out.push_back(r);
-    }
-    rows_.swap(out);
 }
 
 bool App::rec_on(const RecRow &rec) const
@@ -1954,6 +2477,13 @@ void App::toggle_recommended(int index)
             set_game_key(rec.key, &rec.off_value);
         else
             set_game_key(rec.key, nullptr);
+        if (rec.key == "dolphin.Core.CPUThread")
+        {
+            /* 4.6: two cores for a game Dolphin keeps on one, kept in step
+             * (Sync GPU): most of the speed, little of the risk. */
+            static const std::string kOn = "True";
+            set_game_key("dolphin.Core.SyncGPU", on && rec.off_value == "True" ? &kOn : nullptr);
+        }
         break;
     case RecRow::Pick:
         set_game_key(rec.key, on ? nullptr : &rec.value);
@@ -1993,7 +2523,7 @@ std::string App::section_name(int index) const
 int App::first_row_of(const std::string &section) const
 {
     for (int i = 0; i < int(rows_.size()); ++i)
-        if (!rows_[std::size_t(i)].header && rows_[std::size_t(i)].section == section)
+        if (row_stop(i) && rows_[std::size_t(i)].section == section)
             return i;
     return -1;
 }
@@ -2176,7 +2706,9 @@ void App::change_setting(int dir)
         apply_at_once(key == "ui_theme" ? std::vector<std::string>{"ui_theme", "ui_palette", "ui_font"}
                                         : std::vector<std::string>{key});
     if (key == "ui_theme" || key == "ui_layout" || key == "lib_view" || key == "mc_view" || key == "sc_games" ||
-        key == "ui_palette" || key == "ui_font" || key == "wii_preset" || key == "text_size")
+        key == "ui_mode" || key == "glass_layout" ||
+        key == "ui_palette" || key == "ui_font" || key == "wii_preset" || key == "text_size" ||
+        key == "phone_pointer") /* (its Connect a Phone row comes and goes with it) */
     {
         const int row = settings_row_;
         build_settings(); /* rows and help that follow the look */
@@ -2188,10 +2720,12 @@ bool App::applies_at_once(const std::string &key)
 {
     static const char *const kKeys[] = {
         "ui_theme",      "ui_palette",   "ui_font",         "ui_layout",      "lib_view",     "mc_view",  "recent_dock", "recent_style",
+        "ui_mode",       "glass_layout",
         "sc_games",      "ui_pointer",   "text_size",       "high_contrast",  "bold_focus",  "reduced_motion", "still_background",
-        "big_prompts",   "colour_filter", "colour_filter_games", "border",    "screen_filter", "filter_strength",
+        "big_prompts",   "colour_filter", "colour_filter_games", "border",    "screen_filter", "filter_strength", "smaa",
         "menu_music",    "menu_sounds",  "music_volume",    "sounds_volume", "sound_set",
-        "bloom",         "color_saturation", "color_contrast", "color_warmth"};
+        "bloom",         "color_saturation", "color_contrast", "color_warmth",
+        "crop_left",     "crop_right",   "crop_top",        "crop_bottom", "menu_haptics", "hide_duplicates"};
     for (const char *k : kKeys)
         if (key == k)
             return true;
@@ -2313,6 +2847,88 @@ App::Action App::activate_row(const SettingRow &row)
         sfx(Sound::MenuScroll);
         show_setup_check(false);
         return Action::None;
+    case kRowShareShaders:
+    {
+        sfx(Sound::MenuScroll);
+        const std::string usb = usb_root();
+        if (usb.empty())
+        {
+            open_dialog(DialogKind::Info, tr("No USB drive"), tr("Plug in a USB drive and try again."), "");
+            return Action::None;
+        }
+        const int n = porpoise::shaderlists::export_to(saves_dir_ + "/User/Cache", usb + "/Porpoise Shader Lists");
+        open_dialog(DialogKind::Info, n > 0 ? tr("Shader lists copied") : tr("No shader lists yet"),
+                    n > 0 ? trf("{n} games' shader lists are in Porpoise Shader Lists on the USB drive. Share the "
+                                "folder on the Discord or in a GitHub issue.",
+                                {{"n", std::to_string(n)}})
+                          : tr("Play a game for a while first: its list grows as it meets new shaders."),
+                    "");
+        return Action::None;
+    }
+    case kRowImportLossless:
+    {
+        sfx(Sound::MenuScroll);
+        std::string found;
+        for (int i = 0; i < 8 && found.empty(); ++i)
+        {
+            const std::string root = "/mnt/usb" + std::to_string(i);
+            for (const char *sub : {"", "/Lossless Scaling", "/LosslessScaling", "/lossless", "/porpoise/lossless"})
+            {
+                const std::string path = root + sub + "/Lossless.dll";
+                struct stat st;
+                if (stat(path.c_str(), &st) == 0 && st.st_size > 0)
+                {
+                    found = path;
+                    break;
+                }
+            }
+        }
+        if (found.empty())
+        {
+            open_dialog(DialogKind::Info, tr("Lossless.dll isn't on a USB drive"),
+                        tr("Copy Lossless.dll from your own Lossless Scaling's folder on PC to the top of a USB drive, "
+                           "plug it in, and try again."),
+                        "");
+            return Action::None;
+        }
+        const std::string folder = data_dir_ + "/lossless";
+        mkdir(folder.c_str(), 0777);
+        const std::string dest = folder + "/Lossless.dll", part = dest + ".part";
+        bool ok = false;
+        if (std::FILE *in = std::fopen(found.c_str(), "rb"))
+        {
+            if (std::FILE *out = std::fopen(part.c_str(), "wb"))
+            {
+                std::vector<char> buf(1 << 16);
+                ok = true;
+                for (;;)
+                {
+                    const std::size_t n = std::fread(buf.data(), 1, buf.size(), in);
+                    if (n == 0)
+                    {
+                        ok = !std::ferror(in);
+                        break;
+                    }
+                    if (std::fwrite(buf.data(), 1, n, out) != n)
+                    {
+                        ok = false;
+                        break;
+                    }
+                }
+                ok = std::fclose(out) == 0 && ok;
+            }
+            std::fclose(in);
+        }
+        if (ok)
+            ok = std::rename(part.c_str(), dest.c_str()) == 0;
+        else
+            std::remove(part.c_str());
+        open_dialog(DialogKind::Info, ok ? tr("Lossless.dll imported") : tr("Lossless.dll couldn't be copied"),
+                    ok ? tr("Lossless Scaling frame generation can be used from the next game you start.")
+                       : tr("Check that /data has room, and try again."),
+                    "");
+        return Action::None;
+    }
     case kRowImportSaves:
     {
         sfx(Sound::MenuScroll);
@@ -2344,23 +2960,36 @@ App::Action App::activate_row(const SettingRow &row)
         run_diagnostic();
         return Action::None;
     case kRowSendReport:
+        sfx(Sound::MenuScroll);
+        show_report_saved();
+        return Action::None;
+    case kRowReportGame:
     {
         sfx(Sound::MenuScroll);
         std::string usb;
         const std::string where = save_report(usb);
+        if (!where.empty() && game_for_)
+            if (std::FILE *f = std::fopen((where + "/about.txt").c_str(), "a"))
+            {
+                const std::size_t k = std::size_t(report_kind_);
+                std::fprintf(f, "Reported game: %s (%s, %s)\nProblem: %s\n", game_for_->title.c_str(),
+                             game_for_->id.c_str(), game_for_->platform.c_str(),
+                             k < row.values.size() ? row.values[k].c_str() : "");
+                std::fclose(f);
+            }
         if (where.empty())
             open_dialog(DialogKind::Info, tr("No report saved"),
-                        tr("Porpoise couldn't write the report folder. Copy trace.txt and porpoise/core.log from "
-                           "Porpoise's app folder by FTP instead."),
+                        tr("Porpoise couldn't write the report folder. The code beside Report This Game still opens "
+                           "the report on your phone."),
                         "");
         else
             open_dialog(DialogKind::Info, tr("Report saved"),
-                        usb.empty() ? trf("It's in {path}. Scan the code beside Report a Bug to join the Discord, "
-                                          "and share its files in the bug reports.",
-                                          {{"path", where}})
-                                    : trf("It's in {path}, and on your USB drive as {usb}. Scan the code beside "
-                                          "Report a Bug to join the Discord, and share its files in the bug reports.",
-                                          {{"path", where}, {"usb", usb}}),
+                        (usb.empty() ? trf("Porpoise's logs are in {path}.", {{"path", where}})
+                                     : trf("Porpoise's logs are in {path}, and on your USB drive as {usb}.",
+                                           {{"path", where}, {"usb", usb}})) +
+                            " " +
+                            tr("Scan the code beside Report This Game to open the report on GitHub, say what "
+                               "happened, and attach the files if you can."),
                         "");
         return Action::None;
     }
@@ -2419,6 +3048,16 @@ App::Action App::activate_row(const SettingRow &row)
         return Action::None;
     case kRowRescan:
         return Action::Rescan;
+    case kRowCredits:
+    {
+        credits_open_ = !credits_open_;
+        const int row = settings_row_;
+        build_settings();
+        settings_row_ = std::clamp(row, 0, int(rows_.size()) - 1);
+        settle_settings_row();
+        sfx(Sound::MenuScroll);
+        return Action::None;
+    }
     case kRowResetAll:
         open_dialog(DialogKind::ResetAll, tr("Reset all settings?"),
                     tr("Every setting goes back to how Porpoise ships. Your games, folders, covers and saves stay."),
@@ -2438,6 +3077,14 @@ App::Action App::activate_row(const SettingRow &row)
         return Action::None;
     case kRowWiiGuide:
         open_wii_guide();
+        return Action::None;
+    case kRowControllers:
+        if (row.folder == kPhoneConnectItem)
+        {
+            open_phone_connect();
+            return Action::None;
+        }
+        open_controllers(row.folder < 0 ? 1 : row.folder);
         return Action::None;
     case kRowWiiSetup:
         open_wii_setup(screen_ == Screen::GameSettings ? game_for_ : nullptr, false, "");
@@ -2532,6 +3179,11 @@ App::Action App::activate_row(const SettingRow &row)
                         {{"file", nand_bin_}}),
                     tr("Import"));
         return Action::None;
+    case kRowCoversNow:
+        applied_note_ = tr("Getting covers and game info\xE2\x80\xA6");
+        applied_note_time_ = time_;
+        sfx(Sound::LaunchGame);
+        return Action::FetchCovers;
     case kRowCoversAgain:
         if (screen_ == Screen::GameSettings && game_for_)
         {
@@ -2557,6 +3209,7 @@ App::Action App::activate_row(const SettingRow &row)
 
 App::Action App::update_settings(bool up, bool down, bool left, bool right)
 {
+    settle_settings_row();
     const bool game = screen_ == Screen::GameSettings;
     const int sections = section_count();
     if (on_rail_)
@@ -2604,7 +3257,10 @@ App::Action App::update_settings(bool up, bool down, bool left, bool right)
     const std::string section = rows_[std::size_t(settings_row_)].section;
     auto step = [&](int dir) {
         int r = settings_row_ + dir;
-        if (r >= 0 && r < int(rows_.size()) && !rows_[std::size_t(r)].header && rows_[std::size_t(r)].section == section)
+        while (r >= 0 && r < int(rows_.size()) && rows_[std::size_t(r)].subhead &&
+               rows_[std::size_t(r)].section == section)
+            r += dir; /* (over a part's heading) */
+        if (row_stop(r) && rows_[std::size_t(r)].section == section)
         {
             settings_row_ = r;
             sfx(Sound::MenuScroll);
@@ -2649,6 +3305,12 @@ App::Action App::update_settings(bool up, bool down, bool left, bool right)
     if (row.action == kRowPickVersion && (left || right) && !row.values.empty())
     {
         version_pick_ = std::clamp(version_pick_ + (right ? 1 : -1), 0, int(row.values.size()) - 1);
+        sfx(Sound::MenuScroll);
+        return Action::None;
+    }
+    if (row.action == kRowReportGame && (left || right) && !row.values.empty())
+    {
+        report_kind_ = std::clamp(report_kind_ + (right ? 1 : -1), 0, int(row.values.size()) - 1);
         sfx(Sound::MenuScroll);
         return Action::None;
     }
@@ -2847,6 +3509,7 @@ void App::draw_settings()
 {
     Gfx &g = *g_;
     const bool game = screen_ == Screen::GameSettings;
+    settle_settings_row();
     const std::string current = on_rail_ ? section_name(rail_) : rows_[std::size_t(settings_row_)].section;
 
     /* Section rail. */
@@ -2961,23 +3624,19 @@ void App::draw_settings()
     if (current == "About")
         subtitle = tr("Porpoise for PS5") + " \xE2\x80\xA2 " + tr("created by @elripalda") + " \xE2\x80\xA2 ripalda.dev";
     else if (current == "Games")
-        subtitle = tr("Where Porpoise looks for your games");
-    else if (current == "Downloads")
-        subtitle = tr("Covers and game info from GameTDB.com");
-    else if (current == "Storage")
-        subtitle = tr("Where Porpoise keeps its things, and the app sandbox");
-    else if (current == "Textures" && !game)
-        subtitle = tr("HD texture packs, and the games they're for");
-    else if (current == "Online" && !game)
-        subtitle = tr("Wii games online \xE2\x80\xA2 the Online Hub has everything");
+        subtitle = tr("Your games, their covers, and where Porpoise keeps things");
+    else if (current == "Video and Graphics" && !game)
+        subtitle = tr("How games are drawn, and HD texture packs");
+    else if (current == "Console and Online" && !game)
+        subtitle = tr("The consoles' own settings, and Wii games online");
     else if (current == "This Game")
         subtitle = tr("Values in blue are this game's own");
     else if (current == "Interface")
         subtitle = tr("How Porpoise looks and reads");
     else if (current == "Accessibility")
         subtitle = tr("Easier to see, read and follow");
-    else if (current == "Screenshots")
-        subtitle = tr("Pictures of your games, taken while you play");
+    else if (current == "Saves and Screenshots")
+        subtitle = tr("Save states, and pictures of your games");
     else if (current == "Developer")
         subtitle = tr("For tuning the Wii Remote; nothing here is needed to play");
     else if (current == "Home Screen")
@@ -3045,6 +3704,16 @@ void App::draw_settings()
                              std::find(game_keys_.begin(), game_keys_.end(), r.key) != game_keys_.end();
             const bool waiting = row_pending(r, pending);
             const float cy = y + row_h * 0.5f;
+            if (r.subhead)
+            {
+                /* A part of the tab: its name, small, over its rows. */
+                std::string head = r.label;
+                for (char &c : head)
+                    c = char(std::toupper((unsigned char)c));
+                g.text_mid(Font::Bold, ts(22), row_x + 28, cy + 14, kLavender, Align::Left, head, 2.0f);
+                y += row_h;
+                continue;
+            }
             if (waiting)
                 g.panel(row_x + 8, cy - 7, 14, 14, kPending, 1, 7); /* changed, not applied yet */
             if (on)
@@ -3202,7 +3871,44 @@ void App::draw_settings()
         help = update_note_;
     if (!applied_note_.empty() && time_ - applied_note_time_ < 4.0)
         help = applied_note_;
+    /* 5.1: Phone as Wii Remote, on: its page runs from now (not only once the
+     * settings are applied), and a card over the foot of the list holds the
+     * help, a large code to the page and its address. */
+    std::string phone_url;
+    if (!on_rail_ && settings_row_ >= 0 && settings_row_ < int(rows_.size()) &&
+        rows_[std::size_t(settings_row_)].key == "phone_pointer" && phone_row_on(rows_[std::size_t(settings_row_)]))
+    {
+        if (!porpoise::phonepad::enabled())
+            porpoise::phonepad::set_enabled(true);
+        static std::string url;
+        static double url_at = -100;
+        if (time_ - url_at > 5.0)
+        {
+            url = porpoise::phonepad::url();
+            url_at = time_;
+        }
+        phone_url = url;
+    }
+    Texture *phone_code = phone_url.empty() ? nullptr : report_qr(g, phone_url);
+    if (phone_code)
+    {
+        /* (below the focused row, which stays in sight) */
+        const float cx = px + 30, cw = pw - 60, ch = 216, cy = py + ph - 18 - ch, qs = 184;
+        g.panel(cx, cy, cw, ch, rgba(0x0A1236, 1.0f), 1, kR, with_alpha(kCyan, 0.8f), 1.6f, 6);
+        g.image(phone_code, cx + cw - 16 - qs, cy + (ch - qs) * 0.5f, qs, qs, kWhite, 6);
+        float ty = cy + 40;
+        for (const std::string &l : wrap(g, Font::Regular, ts(22), help, cw - qs - 80, 4))
+        {
+            g.text_mid(Font::Regular, ts(22), cx + 30, ty, kLavender, Align::Left, l);
+            ty += 30;
+        }
+        const int n = porpoise::phonepad::phones();
+        g.text_mid(Font::Bold, ts(28), cx + 30, cy + ch - 34, n ? rgba(0x7CF0B4) : kWhite, Align::Left,
+                   n ? tr("Phone connected") : phone_url.substr(7));
+    }
+    else
     g.panel(px + 50, py + ph - 100, pw - 100, 1.5f, rgba(0x3D4F9E, 0.7f), 1, 0);
+    if (!phone_code)
     {
         /* One line, or two smaller ones when it is long. */
         const auto one = wrap(g, Font::Regular, ts(26), help, pw - 100, 2);
@@ -3231,6 +3937,17 @@ void App::draw_settings()
             const float qs = 118, qx = px + pw - qs - 70, qy = py + 22; /* above the first row */
             g.panel(qx - 8, qy - 8, qs + 16, qs + 16, rgba(0x07102E, 0.5f), 1, kR, with_alpha(kCyan, 0.9f), 1.6f, 8);
             g.image(qr_, qx, qy, qs, qs, kWhite, 10);
+        }
+    }
+    /* 5.0: a game's Report This Game: a code to a GitHub issue about it, filled in. */
+    if (!on_rail_ && game_for_ && settings_row_ >= 0 && settings_row_ < int(rows_.size()) &&
+        rows_[std::size_t(settings_row_)].action == kRowReportGame)
+    {
+        if (Texture *code = report_qr(g, report_url_for(*game_for_)))
+        {
+            const float qs = 236, qx = px + pw - qs - 70, qy = py + 22;
+            g.panel(qx - 10, qy - 10, qs + 20, qs + 20, rgba(0x07102E, 0.5f), 1, kR, with_alpha(kCyan, 0.9f), 1.6f, 8);
+            g.image(code, qx, qy, qs, qs, kWhite, 10);
         }
     }
     /* About > Created by: Ruben's mark, large, where the code shows. */
@@ -3264,10 +3981,12 @@ void App::draw_settings()
         draw_prompts({{Glyph::Cross, "Customize"}, {Glyph::Circle, "Sections"}}, {}, "");
     else if (focus.action == kRowShots)
         draw_prompts({{Glyph::Cross, "Open"}, {Glyph::Circle, "Sections"}}, {}, "");
+    else if (focus.action == kRowControllers)
+        draw_prompts({{Glyph::Cross, "Open"}, {Glyph::Circle, "Sections"}}, {}, "");
     else if (focus.action == kRowWiiGuide)
         draw_prompts({{Glyph::Cross, "Show"}, {Glyph::Circle, "Sections"}}, {}, "");
     else if (focus.action == kRowWiiSetup)
-        draw_prompts({{Glyph::Cross, "Start"}, {Glyph::Circle, "Sections"}}, {}, "");
+        draw_prompts({{Glyph::Cross, "Open"}, {Glyph::Circle, "Sections"}}, {}, "");
     else if (focus.action == kRowOnlineDns)
         draw_prompts({{Glyph::Cross, "Change"}, {Glyph::Circle, "Sections"}}, {}, "");
     else if (focus.action == kRowMoveData)
@@ -3831,4 +4550,81 @@ void App::draw_browser()
     draw_prompts(left, right, "");
 }
 
+} // namespace porpoise::ui
+
+namespace porpoise::ui
+{
+namespace
+{
+/* For a URL's query: letters, digits and -_.~ as they are, the rest %XX. */
+std::string url_escape(const std::string &s)
+{
+    static const char *const hex = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char c : s)
+    {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+            c == '.' || c == '~')
+            out += char(c);
+        else
+        {
+            out += '%';
+            out += hex[c >> 4];
+            out += hex[c & 15];
+        }
+    }
+    return out;
+}
+} // namespace
+
+/* 5.0: a new GitHub issue with the game, the problem and this build filled in.
+ * Kept short, so the code stays easy for a phone to read off a TV. */
+std::string App::report_url_for(const Game &game) const
+{
+    static const char *const kKinds[] = {"Won't start", "Crashes or freezes", "Runs slow", "Looks wrong",
+                                         "Sounds wrong", "Controls",          "Something else"};
+    const char *kind = kKinds[std::clamp(report_kind_, 0, 6)];
+    std::string title = game.title.size() > 48 ? game.title.substr(0, 48) : game.title;
+    const std::string issue_title = "[" + game.id + "] " + title + ": " + kind;
+    const std::string body = "Game: " + title + " (" + game.id + ", " + game.platform + ")\nProblem: " + kind +
+                             "\nPorpoise: " + build_label() + "\nOwn settings: " + std::to_string(game_keys_.size()) +
+                             "\n\nWhat happened:\n";
+    return "https://github.com/elripalda/Porpoise-Dolphin-Emulator-for-PS5/issues/new?title=" + url_escape(issue_title) +
+           "&body=" + url_escape(body);
+}
+
+Texture *App::report_qr(Gfx &g, const std::string &url)
+{
+    if (url == report_url_ && report_qr_)
+        return report_qr_;
+    if (report_qr_)
+    {
+        if (dialog_.picture == report_qr_)
+            dialog_.picture = nullptr; /* (a dialog showing it asks for its code again) */
+        g.free_texture(report_qr_);
+        report_qr_ = nullptr;
+    }
+    report_url_ = url;
+    static std::uint8_t code[qrcodegen_BUFFER_LEN_MAX], temp[qrcodegen_BUFFER_LEN_MAX];
+    if (!qrcodegen_encodeText(url.c_str(), temp, code, qrcodegen_Ecc_LOW, qrcodegen_VERSION_MIN,
+                              qrcodegen_VERSION_MAX, qrcodegen_Mask_AUTO, true))
+        return nullptr;
+    /* Navy on white with a quiet zone of two modules, each module 4 x 4 pixels
+     * so the picture scales without smearing. */
+    const int n = qrcodegen_getSize(code), border = 2, scale = 4, side = (n + border * 2) * scale;
+    std::vector<std::uint8_t> px(std::size_t(side) * std::size_t(side) * 4);
+    for (int y = 0; y < side; ++y)
+        for (int x = 0; x < side; ++x)
+        {
+            const int mx = x / scale - border, my = y / scale - border;
+            const bool dark = mx >= 0 && my >= 0 && mx < n && my < n && qrcodegen_getModule(code, mx, my);
+            std::uint8_t *p = &px[(std::size_t(y) * std::size_t(side) + std::size_t(x)) * 4];
+            p[0] = dark ? 0x07 : 0xFF;
+            p[1] = dark ? 0x10 : 0xFF;
+            p[2] = dark ? 0x2E : 0xFF;
+            p[3] = 0xFF;
+        }
+    report_qr_ = g.texture_rgba(px.data(), side, side);
+    return report_qr_;
+}
 } // namespace porpoise::ui

@@ -34,7 +34,8 @@ const int K_COVER = 5;
 const int K_BLOB = 6;
 const int K_REFLECTION = 7;
 const int K_GLASS = 8;
-const int K_FX = 9; /* a full-screen overlay: p2.z picks it (1 tube, 2 terminal, 3 tape) */
+const int K_FX = 9;
+const int K_CASE = 10; /* a game's keep case, as a solid (5.1) */ /* a full-screen overlay: p2.z picks it (1 tube, 2 terminal, 3 tape) */
 
 /* Background kinds (pc.extra.y): the theme's room. */
 const int BG_ROOM = 0;      /* Porpoise: the grid room */
@@ -55,6 +56,7 @@ const int BG_PIXEL = 14;    /* 8-Bit: a pixel-art night, hills and clouds drifti
 const int BG_BEIGE = 15;    /* Beige: a home computer's warm plastic */
 const int BG_CLEAR = 16;    /* Translucent: see-through colored plastic, its insides showing */
 const int BG_ARCADE = 17;   /* Arcade: cabinets glowing along the wall, a carpet that glows */
+const int BG_AMBIENT = 18;  /* Porpoise (4.1): a dark room lit by the chosen game's own colours */
 
 float sdRoundBox(vec2 p, vec2 b, float r)
 {
@@ -721,6 +723,55 @@ vec3 arcade(vec2 uv)
     return col;
 }
 
+/* Porpoise (4.1): the room takes the light of the game you're on. Its two
+ * colours (look0, look1: from the cover, eased as you move) glow from above
+ * and from the sides; look0.w is the mode: 0 dark, 1 OLED black, 2 light. */
+vec3 ambient(vec2 uv)
+{
+    float t = now();
+    float mode = pc.look0.w;
+    float aspect = pc.screen.x / max(pc.screen.y, 1.0);
+    vec2 p = vec2(uv.x * aspect, uv.y);
+    vec3 a = pc.look0.rgb, b = pc.look1.rgb;
+    /* The glows drift a little, slowly, like light through water. */
+    vec2 c1 = vec2(0.5 * aspect + 0.10 * sin(t * 0.050), 0.10 + 0.04 * cos(t * 0.043));
+    vec2 c2 = vec2(0.10 * aspect + 0.06 * cos(t * 0.037), 0.92 + 0.05 * sin(t * 0.031));
+    vec2 c3 = vec2(0.92 * aspect + 0.05 * sin(t * 0.029), 0.70 + 0.06 * cos(t * 0.041));
+    vec2 d1 = (p - c1) / vec2(0.95, 0.62), d2 = (p - c2) / vec2(0.70, 0.55), d3 = (p - c3) / vec2(0.62, 0.50);
+    float g1 = exp(-dot(d1, d1) * 1.6), g2 = exp(-dot(d2, d2) * 1.8), g3 = exp(-dot(d3, d3) * 1.9);
+    vec3 col;
+    if (mode > 1.5)
+    {
+        /* Light: clean frosted white - a touch brighter at the top - and the
+         * game's colours only a breath along the bottom, where the cases
+         * stand. (A wash across the top looked smudged.) */
+        vec3 base = mix(vec3(0.952, 0.958, 0.968), vec3(0.918, 0.926, 0.942), smoothstep(0.0, 1.0, uv.y));
+        col = base;
+        float low = smoothstep(0.40, 1.0, uv.y);
+        vec2 d4 = (p - vec2(0.5 * aspect, 1.05)) / vec2(1.10, 0.42);
+        float g4 = exp(-dot(d4, d4) * 1.5);
+        col = mix(col, mix(base, a, 0.32), g4 * 0.20);
+        col = mix(col, mix(base, b, 0.28), g2 * 0.14 * low);
+        col = mix(col, mix(base, a, 0.26), g3 * 0.10 * low);
+    }
+    else if (mode > 0.5)
+        return vec3(0.0); /* OLED Black: black, nothing lit, for a TV whose black is off */
+    else
+    {
+        /* Dark: a room of its own - deep slate, a little lighter up top - and
+         * the game's colours as accents only: a soft light low behind the
+         * cases and a breath in the corners (they filled the screen). */
+        vec3 base = mix(vec3(0.050, 0.056, 0.072), vec3(0.016, 0.018, 0.026), smoothstep(0.0, 1.0, uv.y));
+        vec2 d5 = (p - vec2(0.5 * aspect, 0.86)) / vec2(0.85, 0.30);
+        float g5 = exp(-dot(d5, d5) * 1.6);
+        col = base + a * g5 * 0.20 + a * g1 * 0.07 + b * g2 * 0.12 + a * g3 * 0.08;
+    }
+    vec2 vc = uv - 0.5;
+    col *= 1.0 - dot(vc, vc) * (mode > 1.5 ? 0.10 : 0.45);
+    col += (hash(floor(uv * pc.screen.xy)) - 0.5) * 0.008; /* grain: no banding in the glow */
+    return max(col, vec3(0.0));
+}
+
 vec3 background_at(vec2 uv)
 {
     int kind = int(pc.extra.y + 0.5);
@@ -759,9 +810,14 @@ vec3 background_at(vec2 uv)
         col = clear_plastic(uv);
     else if (kind == BG_ARCADE)
         col = arcade(uv);
+    else if (kind == BG_AMBIENT)
+        col = ambient(uv);
     else
         col = room(uv);
-    /* Dim darkens for the launch screen. */
+    /* Dim darkens for the launch screen (not the Porpoise look's Light: its
+     * room stays white - dimmed, it went grey while the game loaded). */
+    if (kind == BG_AMBIENT && pc.look0.w > 1.5)
+        return col;
     return col * (1.0 - pc.screen.w * 0.65);
 }
 
@@ -997,6 +1053,79 @@ vec4 liquid_panel(vec2 p, vec2 shape, vec2 quad)
     return c;
 }
 
+/* Porpoise's glass (panel_style 2): thin and quiet. A frosting of the room
+ * behind, a hairline edge, a highlight along the top inside edge, a soft sheen
+ * across, and a soft shadow under it - no thick rim. */
+/* over: drawn over a picture (the game, paused), not the room: smoky glass
+ * that lets a little of the picture through instead of the room's frosting. */
+vec4 frost_panel(vec2 p, vec2 shape, bool over)
+{
+    float r = v_p0.y;
+    vec2 b = shape * 0.5;
+    float d = sdRoundBox(p, b, r);
+    float inside = coverage(d);
+    float fill_a = v_color.a;
+    bool light = pc.look0.w > 1.5;
+    /* Its shadow: like 0 16px 40px rgba(0,0,0,.3), less on light. */
+    float drop = min(shape.y * 0.22, 16.0);
+    float ds = sdRoundBox(p - vec2(0.0, drop), b - vec2(2.0), r);
+    float spread = clamp(min(shape.x, shape.y) * 0.45, 10.0, 40.0);
+    float sh = exp(-pow(max(ds, 0.0) / spread, 2.0) * 1.6) * (1.0 - inside);
+    sh *= (light ? 0.10 : 0.30) * clamp(fill_a * 4.0, 0.25, 1.0) *
+          mix(0.45, 1.0, smoothstep(50.0, 220.0, max(shape.x, shape.y)));
+
+    /* The room through it, bent a hair at the very edge. */
+    vec2 res = pc.screen.xy;
+    vec2 suv = gl_FragCoord.xy / res;
+    vec2 inner = clamp(p, -(b - r), b - r);
+    vec2 n = p - inner;
+    float nl = length(n);
+    n = nl > 1e-3 ? n / nl : vec2(0.0, -1.0);
+    float edge = clamp(1.0 + d / 6.0, 0.0, 1.0);
+    vec2 bend = -n * vec2(res.y / res.x, 1.0) * edge * edge * 5.0 / res.y;
+    vec3 behind = over ? (light ? vec3(0.93, 0.94, 0.96) : vec3(0.035, 0.04, 0.055)) : background_at(suv + bend);
+    float yn = clamp(p.y / shape.y + 0.5, 0.0, 1.0);
+    float xn = clamp(p.x / shape.x + 0.5, 0.0, 1.0);
+    /* Dark and OLED: every fill is frost, as much as it is bright (a screen's
+     * dark navy glass a faint frosting, its blue highlight a bright one), and
+     * black stays black (shadows, dimming). Light: the colour as given. */
+    float lum = dot(v_color.rgb, vec3(0.30, 0.55, 0.15));
+    vec3 body;
+    if (light)
+        body = mix(behind, v_color.rgb, fill_a);
+    else if (lum < 0.035)
+        body = mix(behind, v_color.rgb, fill_a);
+    else
+        body = mix(behind, vec3(1.0), clamp(fill_a * (0.12 + 0.88 * lum), 0.0, 0.97));
+    /* A sheen across, from the top left (linear-gradient 118deg). */
+    float across = clamp(1.0 - (xn * 0.55 + yn * 1.0) / 0.62, 0.0, 1.0);
+    body += vec3(1.0) * across * (light ? 0.10 : 0.05);
+    body *= mix(1.04, 0.97, yn);
+    /* The highlight inside the top edge (inset 0 1px 0 rgba(255,255,255,.4)). */
+    float top_line = coverage(abs(d + 1.6) - 0.7) * smoothstep(0.0, -0.8, n.y);
+    body = mix(body, vec3(1.0), top_line * (light ? 0.75 : 0.40));
+    vec4 c = vec4(body, inside * (over ? (lum < 0.035 && !light ? fill_a : (light ? 0.90 : 0.82)) : 0.94));
+    if (v_p0.z > 0.0)
+    {
+        float bline = coverage(abs(d + v_p0.z * 0.5) - v_p0.z * 0.5);
+        c.rgb = mix(c.rgb, v_bcolor.rgb, bline * v_bcolor.a);
+    }
+    if (v_p0.w > 0.0)
+    {
+        float q = max(d, 0.0) / v_p0.w;
+        float g = exp(-q * q * 0.9) * step(0.0, d) * 0.6;
+        c.rgb = mix(v_bcolor.rgb, c.rgb, c.a / max(c.a + g * v_bcolor.a, 1e-4));
+        c.a = max(c.a, g * v_bcolor.a);
+    }
+    float sa = sh * (1.0 - c.a);
+    c.rgb = (c.rgb * c.a) / max(c.a + sa, 1e-4);
+    c.a = c.a + sa;
+    /* How present it is (fading in or out, its layer's fade): the frosting is
+     * opaque by itself, so it popped in whole the moment it was drawn. */
+    c.a *= clamp(v_p2.w, 0.0, 1.0);
+    return c;
+}
+
 /* Full-screen overlays a theme lays over everything. */
 vec4 fx(vec2 uv)
 {
@@ -1069,9 +1198,233 @@ vec3 colour_filter(vec3 c)
     return clamp(c + shift, 0.0, 1.0);
 }
 
+
+/* 5.1: a game's keep case as a solid, found by marching a ray through its signed-distance model and
+ * lit per pixel (K_CASE). In millimetres: 190 tall, its width and thickness as given. A molded shell
+ * with rounded corners, the seam where its halves meet, hinge creases down the spine, a slot and a
+ * thumb dish where it opens; the printed insert under clear film, smaller than the shell. The room's
+ * lights stay where they are, so what the film mirrors moves only as the case turns.
+ *   local  = design pixels from the case's centre on the screen
+ *   p0     = (kind, flags, mm per design pixel, -)      flags: 1 spine pass, 2 has a picture,
+ *            4 satin (a white or coloured shell), 8 the picture is the back's, 16 a light blank spine
+ *   p1     = the picture's uv rectangle
+ *   p2     = (yaw, the eye's x and y from the centre, the room's focal length)   design pixels
+ *   color  = the shell's colour, alpha;  bcolor = (half width mm, half thickness mm, brightness, -) */
+vec3 cs_rot(vec3 p, float c, float s)
+{
+    return vec3(c * p.x + s * p.z, p.y, -s * p.x + c * p.z);
+}
+float cs_rbox(vec3 p, vec3 h, float r)
+{
+    r = min(r, min(h.x, min(h.y, h.z)));
+    vec3 q = abs(p) - h + r;
+    return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0) - r;
+}
+float cs_smax(float a, float b, float k)
+{
+    float h = clamp(0.5 + 0.5 * (a - b) / k, 0.0, 1.0);
+    return mix(b, a, h) + k * h * (1.0 - h);
+}
+float cs_sdf(vec3 p, vec3 H)
+{
+    const float R = 3.5, re = 1.3;
+    vec2 q = abs(p.xy) - H.xy + R;
+    float d2 = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - R;
+    vec2 w = vec2(d2 + re, abs(p.z) - H.z + re);
+    float d = min(max(w.x, w.y), 0.0) + length(max(w, 0.0)) - re;
+    float seam = max(abs(p.z) - 0.28, -(d2 + 0.55)); /* where the halves meet: not across the spine */
+    d = cs_smax(d, -max(seam, -H.x + 6.0 - p.x), 0.25);
+    d = cs_smax(d, -(length(vec2(abs(p.z) - (H.z - 1.1), p.x + H.x)) - 0.55), 0.3); /* the hinge creases */
+    float kz = H.z / 7.0;
+    d = cs_smax(d, -cs_rbox(p - vec3(H.x + 0.6, 0.0, 0.0), vec3(3.6, 28.0, 3.1 * kz), 1.8), 0.7); /* the slot */
+    vec3 e = vec3((p.x - (H.x + 1.6)) / 4.6, p.y / 27.5, (abs(p.z) - (H.z + 0.9)) / 2.4); /* the thumb dish */
+    d = cs_smax(d, -(length(e) - 1.0) * 2.4, 0.8);
+    return d;
+}
+float cs_light(vec3 d, vec3 L, vec2 hs, float soft)
+{
+    float c = dot(d, L);
+    if (c <= 0.05)
+        return 0.0;
+    vec3 T = normalize(cross(vec3(0.0, 1.0, 0.0), L)), B = cross(L, T);
+    vec2 a = abs(vec2(dot(d, T), dot(d, B)) / c);
+    return smoothstep(hs.x + soft, hs.x - soft, a.x) * smoothstep(hs.y + soft, hs.y - soft, a.y);
+}
+const vec3 CS_L1 = vec3(-0.4610, 0.5011, 0.7316), CS_L2 = vec3(0.8589, 0.1798, 0.4794), CS_L3 = vec3(0.3505, 0.4506, -0.8211);
+const vec3 CS_L4 = vec3(-0.7999, 0.3000, 0.5199), CS_L5 = vec3(0.2516, 0.1510, 0.9560);
+float cs_env(vec3 d, float soft)
+{
+    float e = mix(0.02, 0.12, smoothstep(-0.1, 0.95, d.y));
+    e += 2.6 * cs_light(d, CS_L1, vec2(0.20, 0.62), soft);
+    e += 1.1 * cs_light(d, CS_L4, vec2(0.045, 0.70), soft);
+    e += 1.6 * cs_light(d, CS_L2, vec2(0.05, 0.62), soft);
+    e += 2.2 * cs_light(d, CS_L3, vec2(0.45, 0.20), soft);
+    e += 0.14 * cs_light(d, CS_L5, vec2(0.9, 0.55), soft + 0.25);
+    return e;
+}
+/* The picture, a few samples along the way it's squeezed when it's drawn small (no mipmaps here). */
+vec3 cs_art(vec2 uv)
+{
+    vec2 ts = vec2(textureSize(tex, 0));
+    vec2 dx = dFdx(uv), dy = dFdy(uv);
+    float fx = length(dx * ts), fy = length(dy * ts);
+    vec2 major = fx > fy ? dx : dy;
+    float f = max(fx, fy);
+    vec3 c = texture(tex, uv).rgb;
+    if (f > 1.4 && f < 40.0)
+    {
+        int n = int(clamp(ceil(f), 2.0, 6.0));
+        vec3 acc = vec3(0.0);
+        for (int i = 0; i < 6; ++i)
+        {
+            if (i >= n)
+                break;
+            acc += texture(tex, uv + major * ((float(i) + 0.5) / float(n) - 0.5)).rgb;
+        }
+        c = acc / float(n);
+    }
+    return pow(c, vec3(2.2));
+}
+vec4 cs_sample(vec2 loc)
+{
+    int flags = int(v_p0.y + 0.5);
+    bool spine_pass = (flags & 1) != 0, has_tex = (flags & 2) != 0, satin = (flags & 4) != 0;
+    bool is_back = (flags & 8) != 0, light_spine = (flags & 16) != 0;
+    float mm = v_p0.z;
+    vec3 H = vec3(v_bcolor.x, 95.0, v_bcolor.y);
+    float cy = cos(v_p2.x), sy = sin(v_p2.x);
+    float dh = H.z / mm; /* half its thickness, design pixels */
+    vec3 S = vec3((loc.x + dh * sy) * mm, -loc.y * mm, dh * cy * mm);
+    vec3 E = vec3((v_p2.y + dh * sy) * mm, -v_p2.z * mm, (v_p2.w + dh * cy) * mm);
+    vec3 rd = normalize(S - E);
+    vec3 ro = cs_rot(E, cy, -sy), rdo = cs_rot(rd, cy, -sy);
+    rdo += vec3(1e-6) * (1.0 - step(1e-6, abs(rdo)));
+    vec3 inv = 1.0 / rdo, t0 = (-H - 1.5 - ro) * inv, t1 = (H + 1.5 - ro) * inv;
+    vec3 tmn = min(t0, t1), tmx = max(t0, t1);
+    float tn = max(max(tmn.x, tmn.y), tmn.z), tf = min(min(tmx.x, tmx.y), tmx.z);
+    if (tn > tf)
+        return vec4(0.0);
+    float px = mm * 1920.0 / pc.screen.x; /* a screen pixel, in millimetres */
+    float t = max(tn, 0.0), best = 1e9, tb = t;
+    bool hit = false;
+    for (int i = 0; i < 48; ++i)
+    {
+        float d = cs_sdf(ro + rdo * t, H);
+        if (d < best)
+        {
+            best = d;
+            tb = t;
+        }
+        if (d < 0.015)
+        {
+            hit = true;
+            break;
+        }
+        t += d * 0.9;
+        if (t > tf)
+            break;
+    }
+    float cov = hit ? 1.0 : clamp(1.0 - best / px, 0.0, 1.0);
+    if (cov <= 0.0)
+        return vec4(0.0);
+    vec3 p = ro + rdo * (hit ? t : tb);
+    const vec2 k = vec2(1.0, -1.0);
+    float eps = max(0.03, px * 0.6); /* no finer than a pixel sees: fine grooves don't shimmer */
+    vec3 n = normalize(k.xyy * cs_sdf(p + k.xyy * eps, H) + k.yyx * cs_sdf(p + k.yyx * eps, H) +
+                       k.yxy * cs_sdf(p + k.yxy * eps, H) + k.xxx * cs_sdf(p + k.xxx * eps, H));
+    vec3 vw = -rd;
+    float nv0 = max(dot(cs_rot(n, cy, sy), vw), 0.0);
+    /* What's here: the film over the insert (front, back, or round the spine), or bare plastic - and
+     * how much of each, across the pixel that holds the insert's edge. */
+    float y1 = 95.0 - 3.5, in_y = y1 - abs(p.y);
+    float x0 = -H.x + 1.2, x1 = H.x - 4.4;
+    bool spine = p.x <= x0, face = abs(n.z) > 0.6;
+    float edge = spine ? in_y : face ? min(in_y, x1 - p.x) : -1e3;
+    float soft = px * 0.75 / max(nv0, 0.25);
+    float fw = smoothstep(-soft, soft, edge);
+    if (spine_pass && (!spine || fw <= 0.0))
+        return vec4(0.0);
+    /* The model's own shade in its recesses: the notch and the grooves read as depth. */
+    float ao = 1.0;
+    for (int i = 1; i <= 3; ++i)
+    {
+        float h = 0.9 * float(i * i);
+        ao -= 0.22 * max(0.0, h - cs_sdf(p + n * h, H)) / h;
+    }
+    ao = clamp(ao, 0.25, 1.0);
+    vec3 c = vec3(0.0);
+    if (fw > 0.0)
+    {
+        vec3 alb;
+        float wv = (y1 - p.y) / (2.0 * y1);
+        if (!spine)
+        {
+            float u = (p.x - x0) / (x1 - x0);
+            bool back = n.z < 0.0;
+            if (has_tex && !spine_pass && back == is_back)
+                alb = cs_art(mix(v_p1.xy, v_p1.zw, vec2(clamp(back ? 1.0 - u : u, 0.0, 1.0), clamp(wv, 0.0, 1.0))));
+            else
+                alb = back ? vec3(0.004) : vec3(0.008, 0.032, 0.275);
+            alb *= mix(0.72, 1.0, smoothstep(0.0, 0.9, abs(p.x - (-H.x + 3.2)))); /* the fold by the spine */
+        }
+        else
+        {
+            float u = (p.z + H.z - 1.0) / (2.0 * (H.z - 1.0));
+            if (has_tex && spine_pass)
+                alb = cs_art(mix(v_p1.xy, v_p1.zw, vec2(clamp(u, 0.0, 1.0), clamp(wv, 0.0, 1.0))));
+            else
+                alb = light_spine ? vec3(0.79, 0.81, 0.85) : vec3(0.011, 0.012, 0.016);
+        }
+        /* Welded along the top and the bottom and loose between: long shallow waves, and a pull toward the welds. */
+        float uu = face ? p.x : p.z * 3.0;
+        float a = 0.014 * cos(p.y * 0.037 + uu * 0.011 + 0.7) + 0.007 * cos(p.y * 0.081 - uu * 0.017 + 2.1);
+        float b = 0.021 * cos(uu * 0.118 + 0.9 * sin(p.y * 0.021 + 0.4) + 1.9) + 0.011 * cos(uu * 0.271 + 1.3 * sin(p.y * 0.013) + 0.3) +
+                  0.005 * cos(uu * 0.63 + p.y * 0.019);
+        float pull = 0.09 * exp(-max(in_y, 0.0) / 2.6) * sign(p.y);
+        vec3 nw = cs_rot(normalize(n + (face ? vec3(b, 0.0, 0.0) : vec3(0.0, 0.0, b)) + vec3(0.0, a + pull, 0.0)), cy, sy);
+        float nv = max(dot(nw, vw), 0.0);
+        vec3 r = reflect(-vw, nw);
+        float dif = 0.34 + 0.72 * max(dot(nw, CS_L1), 0.0) + 0.22 * max(dot(nw, CS_L2), 0.0) + 0.12 * max(dot(nw, CS_L3), 0.0);
+        /* Glossy: it mirrors the lights, bent by its waves. */
+        float fr = 0.05 + 0.6 * pow(1.0 - nv, 5.0);
+        float e = 0.85 * cs_env(r, 0.025) + 0.15 * cs_env(r, 0.14);
+        float wl = smoothstep(1.1, 0.0, edge);
+        vec3 cf = alb * dif * ao * (1.0 - 0.25 * wl) + vec3(fr * e);
+        c += fw * cf;
+    }
+    if (fw < 1.0)
+    {
+        /* The molded shell, semi-matte: no mirror image, a broad dull sheen (a little more on a white or coloured one). */
+        vec3 nw = cs_rot(n, cy, sy);
+        vec3 r = reflect(-vw, nw);
+        float dif = 0.34 + 0.72 * max(dot(nw, CS_L1), 0.0) + 0.22 * max(dot(nw, CS_L2), 0.0) + 0.12 * max(dot(nw, CS_L3), 0.0);
+        float e = cs_env(r, 0.55) * 0.6 + cs_env(r, 1.1) * 0.45;
+        vec3 cs = pow(v_color.rgb, vec3(2.2)) * dif * ao + vec3((satin ? 0.05 : 0.035) + 0.2 * pow(1.0 - nv0, 5.0)) * e * ao;
+        c += (1.0 - fw) * cs;
+    }
+    if (spine_pass)
+        cov *= fw;
+    c = c / (1.0 + 0.18 * c) * 1.18;
+    c = pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2)) * v_bcolor.z;
+    return vec4(c, v_color.a * cov);
+}
+
+/* Below 4K, two rays to the pixel: a case's thin edges and its outline come out smooth. */
+vec4 case3d()
+{
+    if (pc.screen.x > 3000.0)
+        return cs_sample(v_local);
+    float o = 0.25 * 1920.0 / pc.screen.x;
+    vec4 a = cs_sample(v_local + vec2(o, o)), b = cs_sample(v_local - vec2(o, o));
+    float al = a.a + b.a;
+    return vec4((a.rgb * a.a + b.rgb * b.a) / max(al, 1e-4), al * 0.5);
+}
+
 vec4 shade()
 {
     int kind = int(v_p0.x + 0.5);
+    if (kind == K_CASE)
+        return case3d();
     vec2 quad = v_p1.xy;
     vec2 shape = v_p1.zw;
     vec2 p = (v_local - 0.5) * quad; /* pixels from the quad's centre */
@@ -1103,12 +1456,48 @@ vec4 shade()
     if (kind == K_BLOB)
     {
         vec2 q = p / (shape * 0.5);
-        return vec4(v_color.rgb, v_color.a * exp(-dot(q, q) * 2.2));
+        /* Gone at its quad's edge: no faint rectangle round a big glow. */
+        float k = max(exp(-dot(q, q) * 2.2) - 0.1108, 0.0) / 0.8892;
+        return vec4(v_color.rgb, v_color.a * k);
     }
     if (kind == K_COVER || kind == K_REFLECTION)
     {
         float d = sdRoundBox(p, shape * 0.5, v_p0.y);
-        vec4 c = texture(tex, v_uv) * v_color;
+        /* Drawn smaller than it is (a cover across the room, a case turned
+         * away): a few samples across the pixel, as a mipmap would give, so
+         * its details don't shimmer and its edges don't jag. */
+        vec2 ddx = dFdx(v_uv), ddy = dFdy(v_uv);
+        vec2 ts = vec2(textureSize(tex, 0));
+        float foot = max(length(ddx * ts), length(ddy * ts));
+        /* Smaller than it is: samples spread along the way it's squeezed
+         * most (a case turned edge-on is squeezed one way only), as many as
+         * the squeeze, and two across the other way when that's squeezed
+         * too - a mipmap's job, done here (the console's driver is kept to
+         * single-level pictures). Few were too few for a spine seen edge-on:
+         * it shimmered as the case turned. */
+        vec4 c = texture(tex, v_uv);
+        float fx = length(ddx * ts), fy = length(ddy * ts);
+        vec2 major = fx > fy ? ddx : ddy, minor = fx > fy ? ddy : ddx;
+        float fmaj = max(fx, fy), fmin = min(fx, fy);
+        float spread = smoothstep(1.05, 1.5, fmaj);
+        if (spread > 0.0)
+        {
+            int n = int(clamp(ceil(fmaj), 2.0, 14.0));
+            bool both = fmin > 1.3;
+            vec4 acc = vec4(0.0);
+            for (int i = 0; i < 14; ++i)
+            {
+                if (i >= n)
+                    break;
+                vec2 at = v_uv + major * ((float(i) + 0.5) / float(n) - 0.5);
+                if (both)
+                    acc += 0.5 * (texture(tex, at + 0.25 * minor) + texture(tex, at - 0.25 * minor));
+                else
+                    acc += texture(tex, at);
+            }
+            c = mix(c, acc / float(n), spread);
+        }
+        c *= v_color;
         float a = coverage(d);
         if (kind == K_REFLECTION)
             a *= pow(clamp(1.0 - v_local.y, 0.0, 1.0), 2.2) * mix(1.0, 0.45, calm_k());
@@ -1118,6 +1507,8 @@ vec4 shade()
     /* K_PANEL: rounded rectangle with vertical gradient, sheen, border, glow. */
     if (int(pc.extra.w + 0.5) == 1 && v_color.a > 0.05 && v_p2.z < 0.5)
         return liquid_panel(p, shape, quad);
+    if (int(pc.extra.w + 0.5) >= 2 && v_color.a > 0.02 && v_p2.z < 0.5)
+        return frost_panel(p, shape, int(pc.extra.w + 0.5) == 3);
     float d = sdRoundBox(p, shape * 0.5, v_p0.y);
     float yn = clamp(p.y / shape.y + 0.5, 0.0, 1.0);
     vec3 fill = v_color.rgb * mix(1.0, v_p2.x, yn);

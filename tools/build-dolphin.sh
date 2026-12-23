@@ -97,11 +97,16 @@ mkdir -p "$build/empty-libm" "$root/build/cores/stage/cores" "$root/build/cores/
 link_inputs="$build/core_cxx_runtime.o $build/ps5-libc-shims.o"
 
 export GIT_CEILING_DIRECTORIES="$root/build/cores"
+# 5.1: optimized across files as it is linked (ThinLTO), and the core's calls to
+# its own functions bound then too (-Bsymbolic: the title's loader always gave
+# the core its own, through a table).
 echo "==> [dolphin] configuring"
 cmake -S "$source_dir" -B "$build/ps5-build" \
     ${core_ccache:+-DCMAKE_C_COMPILER_LAUNCHER=$core_ccache -DCMAKE_CXX_COMPILER_LAUNCHER=$core_ccache} \
     -DCMAKE_TOOLCHAIN_FILE="$root/tooling/dolphin/ps5-toolchain.cmake" \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_FLAGS_RELEASE="-O3 -DNDEBUG -flto=thin" -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG -flto=thin" \
+    -DCMAKE_SHARED_LINKER_FLAGS_RELEASE="-flto=thin -Wl,-Bsymbolic -Wl,--lto-O3" \
     -DPS5_CORE_LINK_INPUTS="$link_inputs" -DPS5_EMPTY_LIBM="$build/empty-libm" \
     -DLIBRETRO=ON -DENABLE_X11=OFF -DENABLE_EGL=OFF -DUSE_SYSTEM_LIBS=OFF \
     -DUSE_MGBA=OFF -DENABLE_LLVM=OFF -DENCODE_FRAMEDUMPS=OFF -DUSE_UPNP=OFF \

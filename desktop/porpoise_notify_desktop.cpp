@@ -7,6 +7,7 @@
 namespace porpoise::notify
 {
 void rich(const std::string &, const std::string &, const std::string &, Sound, bool) {}
+void rich_or(const std::string &, const std::string &, const std::string &, Sound, bool, std::function<void()>) {}
 void plain(const std::string &) {}
 void hold(int) {}
 void flush(int) {}

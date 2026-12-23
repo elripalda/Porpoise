@@ -10,6 +10,7 @@
  * because this console refuses a title's dlopen, and its imports are bound to
  * the title's symbols (build/core_imports.inc). */
 #include "porpoise_paths.hpp"
+#include "porpoise_debuglog.hpp"
 #include "porpoise_core.hpp"
 #include "porpoise_atomic.hpp"
 #ifdef PORPOISE_DESKTOP
@@ -20,11 +21,16 @@
 #include "porpoise_ra.hpp"
 #include "porpoise_speaker.hpp"
 #include "porpoise_states.hpp"
+#include "porpoise_dolphinbar.hpp"
+#include "porpoise_ns2gc.hpp"
+#include "porpoise_gcadapter.hpp"
+#include "porpoise_usbhid.hpp"
 
 #include <ps5platform/libc.h>
 
 #include <atomic>
 #include <algorithm>
+#include <chrono>
 #include <cerrno>
 #include <cmath>
 #include <cstdarg>
@@ -141,6 +147,7 @@ struct Host
     long long motion_log_bytes = 0;
     unsigned long long frame_number = 0;
     bool plugged[porpoise::pad::kMaxPlayers] = {}; /* GameCube ports with a controller in */
+    bool ports_real = false; /* the ports were given real Wii Remotes (WiiConfig::real_remotes) */
     /* 4.0: player 1's GameCube port (Settings > Controls); the player whose
      * port that is takes port 1. Wii games keep 0. */
     std::atomic<int> p1_port_want{0};
@@ -447,11 +454,55 @@ int player_of(unsigned port)
     return int(port);
 }
 
+/* Player 1 last played with the Switch 2's GameCube controller (else the
+ * DualSense): it gets the rumble (merge_ns2gc). */
+std::atomic<bool> g_p1_on_gc{true};
+
+/* The Switch 2's GameCube controller plays a GameCube controller: in a
+ * GameCube game, or a Wii game played with one. */
+bool gamecube_controls()
+{
+    return !h.wii.active || h.wii.controller == porpoise::pad::WiiGameCube;
+}
+
+/* A player who is here: their DualSense (or Move), or a GameCube controller on
+ * the adapter's port of theirs (5.0, #41). */
+bool player_here(int player)
+{
+    return porpoise::pad::playing(player) || (gamecube_controls() && porpoise::gcadapter::pad(player).connected);
+}
+
 bool set_rumble(unsigned port, enum retro_rumble_effect effect, uint16_t strength)
 {
     if (port >= unsigned(porpoise::pad::kMaxPlayers))
         return false;
-    porpoise::pad::set_rumble(player_of(port), effect == RETRO_RUMBLE_STRONG, strength);
+    /* Player 1 with the Switch 2's GameCube controller plugged in: the rumble
+     * goes to whichever of it and the DualSense was played with last (its
+     * one motor runs while either of the game's is on), the other is still. */
+    if (player_of(port) == 0 && porpoise::ns2gc::connected() && gamecube_controls())
+    {
+        static std::atomic<std::uint16_t> strong{0}, weak{0};
+        (effect == RETRO_RUMBLE_STRONG ? strong : weak) = strength;
+        const bool gc = g_p1_on_gc.load();
+        porpoise::ns2gc::set_rumble(gc && (strong.load() || weak.load()));
+        porpoise::pad::set_rumble(0, effect == RETRO_RUMBLE_STRONG, gc ? 0 : strength);
+        if (gc)
+            porpoise::pad::set_rumble(0, effect != RETRO_RUMBLE_STRONG, 0);
+    }
+    else
+    {
+        porpoise::pad::set_rumble(player_of(port), effect == RETRO_RUMBLE_STRONG, strength);
+        if (player_of(port) == 0)
+            porpoise::ns2gc::set_rumble(false);
+    }
+    /* 5.0 (#41): a GameCube controller on the adapter's port for this player. */
+    if (gamecube_controls())
+    {
+        static std::atomic<std::uint16_t> motors[porpoise::pad::kMaxPlayers][2];
+        const int player = player_of(port);
+        motors[player][effect == RETRO_RUMBLE_STRONG ? 0 : 1] = strength;
+        porpoise::gcadapter::set_rumble(player, motors[player][0].load() || motors[player][1].load());
+    }
     /* Two-controller play: the Remote's rumble is felt in both hands. */
     if (port == 0 && h.wii.active && h.wii.controller == porpoise::pad::WiiTwoControllers)
         porpoise::pad::set_rumble(1, effect == RETRO_RUMBLE_STRONG, strength);
@@ -718,9 +769,9 @@ std::size_t audio_batch(const int16_t *data, std::size_t frames)
  * Porpoise binds to that port's accelerometer (nunchuk_motion_step). */
 int remote_player(unsigned port)
 {
-    if (h.wii.controller == porpoise::pad::WiiTwoControllers)
-        return port <= 1 ? int(port) : -1;
-    return int(port);
+    /* (Two controllers: port 1's motion is player 1's Nunchuk, player 2's
+     * DualSense. 4.5 Beta 4: players 3 and 4 play on beside it.) */
+    return port < unsigned(porpoise::pad::kMaxPlayers) ? int(port) : -1;
 }
 
 bool RETRO_CALLCONV set_sensor_state(unsigned port, enum retro_sensor_action action, unsigned)
@@ -743,11 +794,119 @@ bool RETRO_CALLCONV set_sensor_state(unsigned port, enum retro_sensor_action act
 porpoise::pad::State g_frame_pads[2][porpoise::pad::kMaxPlayers];
 std::atomic<int> g_frame_pads_now{0};
 
+/* The Switch 2's GameCube controller (porpoise_ns2gc.hpp), plugged in, is
+ * player 1's beside the DualSense: both work, a button pressed on either is
+ * pressed, and each stick and trigger is whichever is pushed further. */
+void merge_ns2gc(porpoise::pad::State &p)
+{
+    const porpoise::ns2gc::Pad gc = porpoise::ns2gc::pad();
+    static bool was_connected = false;
+    if (!gc.connected || !gamecube_controls())
+    {
+        was_connected = false;
+        return;
+    }
+    /* Which of the two player 1 is playing with: the one whose buttons
+     * change or whose stick or trigger is pushed (plugged in: this one). */
+    {
+        static std::uint32_t gc_prev = 0, ds_prev = 0;
+        auto pushed = [](int v) { return std::abs(v) > 16000; };
+        const bool gc_moved = (gc.buttons & ~gc_prev) || pushed(gc.lx) || pushed(gc.ly) || pushed(gc.rx) ||
+                              pushed(gc.ry) || gc.lt > 16000 || gc.rt > 16000;
+        const bool ds_moved = (p.buttons & ~ds_prev) || pushed(p.left_x) || pushed(p.left_y) ||
+                              pushed(p.right_x) || pushed(p.right_y) || p.l2 > 16000 || p.r2 > 16000;
+        bool on_gc = g_p1_on_gc.load();
+        if (!was_connected || gc_moved)
+            on_gc = true;
+        else if (ds_moved)
+            on_gc = false;
+        if (on_gc != g_p1_on_gc.load())
+        {
+            g_p1_on_gc = on_gc;
+            /* the one put down stops at once */
+            if (on_gc)
+            {
+                porpoise::pad::set_rumble(0, true, 0);
+                porpoise::pad::set_rumble(0, false, 0);
+            }
+            else
+                porpoise::ns2gc::set_rumble(false);
+        }
+        gc_prev = gc.buttons;
+        ds_prev = p.buttons;
+        was_connected = true;
+    }
+    namespace n = porpoise::ns2gc;
+    static const struct
+    {
+        std::uint32_t button;
+        unsigned retro;
+    } kMap[] = {
+        /* as the core reads a GameCube controller (porpoise_pad.cpp, kGcRetro) */
+        {n::GcA, RETRO_DEVICE_ID_JOYPAD_A},         {n::GcB, RETRO_DEVICE_ID_JOYPAD_B},
+        {n::GcX, RETRO_DEVICE_ID_JOYPAD_X},         {n::GcY, RETRO_DEVICE_ID_JOYPAD_Y},
+        {n::GcZ, RETRO_DEVICE_ID_JOYPAD_R},         {n::GcL, RETRO_DEVICE_ID_JOYPAD_L2},
+        {n::GcR, RETRO_DEVICE_ID_JOYPAD_R2},        {n::GcStart, RETRO_DEVICE_ID_JOYPAD_START},
+        {n::GcUp, RETRO_DEVICE_ID_JOYPAD_UP},       {n::GcDown, RETRO_DEVICE_ID_JOYPAD_DOWN},
+        {n::GcLeft, RETRO_DEVICE_ID_JOYPAD_LEFT},   {n::GcRight, RETRO_DEVICE_ID_JOYPAD_RIGHT},
+    };
+    for (const auto &m : kMap)
+        if (gc.buttons & m.button)
+            p.joypad = std::uint16_t(p.joypad | (1u << m.retro));
+    auto further = [](std::int16_t a, std::int16_t b) { return std::abs(int(b)) > std::abs(int(a)) ? b : a; };
+    p.left_x = further(p.left_x, gc.lx);
+    p.left_y = further(p.left_y, gc.ly);
+    p.right_x = further(p.right_x, gc.rx);
+    p.right_y = further(p.right_y, gc.ry);
+    p.l2 = std::max(p.l2, gc.lt);
+    p.r2 = std::max(p.r2, gc.rt);
+    p.connected = true;
+}
+
+/* 5.0 (#41): the GameCube adapter's controllers, each on its own player's
+ * port beside that player's DualSense, the way merge_ns2gc puts player 1's. */
+void merge_gcadapter(porpoise::pad::State &p, int player)
+{
+    if (!gamecube_controls())
+        return;
+    const porpoise::gcadapter::Pad gc = porpoise::gcadapter::pad(player);
+    if (!gc.connected)
+        return;
+    namespace n = porpoise::ns2gc;
+    static const struct
+    {
+        std::uint32_t button;
+        unsigned retro;
+    } kMap[] = {
+        {n::GcA, RETRO_DEVICE_ID_JOYPAD_A},       {n::GcB, RETRO_DEVICE_ID_JOYPAD_B},
+        {n::GcX, RETRO_DEVICE_ID_JOYPAD_X},       {n::GcY, RETRO_DEVICE_ID_JOYPAD_Y},
+        {n::GcZ, RETRO_DEVICE_ID_JOYPAD_R},       {n::GcL, RETRO_DEVICE_ID_JOYPAD_L2},
+        {n::GcR, RETRO_DEVICE_ID_JOYPAD_R2},      {n::GcStart, RETRO_DEVICE_ID_JOYPAD_START},
+        {n::GcUp, RETRO_DEVICE_ID_JOYPAD_UP},     {n::GcDown, RETRO_DEVICE_ID_JOYPAD_DOWN},
+        {n::GcLeft, RETRO_DEVICE_ID_JOYPAD_LEFT}, {n::GcRight, RETRO_DEVICE_ID_JOYPAD_RIGHT},
+    };
+    for (const auto &m : kMap)
+        if (gc.buttons & m.button)
+            p.joypad = std::uint16_t(p.joypad | (1u << m.retro));
+    auto further = [](std::int16_t a, std::int16_t b) { return std::abs(int(b)) > std::abs(int(a)) ? b : a; };
+    p.left_x = further(p.left_x, gc.lx);
+    p.left_y = further(p.left_y, gc.ly);
+    p.right_x = further(p.right_x, gc.rx);
+    p.right_y = further(p.right_y, gc.ry);
+    p.l2 = std::max(p.l2, gc.lt);
+    p.r2 = std::max(p.r2, gc.rt);
+    p.connected = true;
+}
+
 void publish_frame_pads()
 {
     const int next = 1 - g_frame_pads_now.load(std::memory_order_relaxed);
     for (int player = 0; player < porpoise::pad::kMaxPlayers; ++player)
+    {
         g_frame_pads[next][player] = porpoise::pad::snapshot(player);
+        merge_gcadapter(g_frame_pads[next][player], player);
+    }
+    merge_ns2gc(g_frame_pads[next][0]);
     g_frame_pads_now.store(next, std::memory_order_release);
 }
 
@@ -776,13 +935,54 @@ float RETRO_CALLCONV get_sensor_input(unsigned port, unsigned id)
     }
 }
 
-/* Which device each port gets: GameCube pads, or the chosen Wii controller. */
-unsigned port_device(int)
+/* ---- real Wii Remotes (a DolphinBar) --------------------------------------------------
+ * The Dolphin core's Wii Remote scanner and each Remote's threads call the
+ * title's hidapi (porpoise_usbhid.cpp). What it finds and loses goes to
+ * /data/porpoise/dolphinbar.log (porpoise_dolphinbar.cpp), a file of its own:
+ * those threads outlive the core's log. /data/porpoise/dolphinbar-detach (an
+ * empty file the player makes) has the console's driver detached from the
+ * DolphinBar's interfaces, should it have them; nothing does that unasked. */
+void dolphinbar_log(const char *line) { porpoise::dolphinbar::log("%s", line); }
+
+void start_dolphinbar_log()
+{
+    porpoise::dolphinbar::route_usbhid_log();
+    const bool detach = access(PORPOISE_DATA "/dolphinbar-detach", F_OK) == 0;
+    porpoise::usbhid::set_detach_kernel_driver(detach);
+    dolphinbar_log(detach ? "Porpoise: real Wii Remotes; the console's driver is detached from the DolphinBar "
+                            "(dolphinbar-detach)"
+                          : "Porpoise: real Wii Remotes");
+}
+bool nunchuk_device(int controller);
+
+/* Which device each port gets: GameCube pads, or that player's Wii controller
+ * (4.5 Beta 4: each player's own). */
+unsigned port_device(int port)
 {
     if (!h.wii.active)
         return RETRO_DEVICE_JOYPAD;
-    return h.wii.motion_plus ? porpoise::pad::wii_device_with_motion_plus(h.wii.controller)
-                             : porpoise::pad::wii_device(h.wii.controller);
+    if (h.wii.real_remotes)
+        return porpoise::pad::kRealWiiRemoteDevice;
+    const int controller = porpoise::pad::for_player(h.wii, port).controller;
+    return h.wii.motion_plus ? porpoise::pad::wii_device_with_motion_plus(controller)
+                             : porpoise::pad::wii_device(controller);
+}
+
+/* Two controllers: player 2's DualSense is player 1's Nunchuk, so port 1 has no
+ * Remote of its own. */
+bool nunchuk_port(int port)
+{
+    return port == 1 && h.wii.active && h.wii.controller == porpoise::pad::WiiTwoControllers;
+}
+
+/* Some player's Remote has the Nunchuk: player 1's, or a player who's here
+ * (one whose saved choice has it but who never joined changes nothing). */
+bool any_nunchuk()
+{
+    for (int p = 0; p < porpoise::pad::kMaxPlayers; ++p)
+        if ((p == 0 || h.plugged[p]) && nunchuk_device(porpoise::pad::for_player(h.wii, p).controller))
+            return true;
+    return false;
 }
 
 /* A line for the debug folder's motion.csv: what the controller felt and
@@ -948,7 +1148,7 @@ void set_core_option(const char *key, const char *value)
 /* Called once a frame; leave = a change of controller: start over. */
 void nunchuk_motion_step(bool leave = false)
 {
-    const bool want = h.wii.active && h.wii.motion && nunchuk_device(h.wii.controller);
+    const bool want = h.wii.active && h.wii.motion && any_nunchuk();
     if (leave && (h.nunchuk_stage == 1 || h.nunchuk_stage == 2))
     {
         set_core_option("dolphin_save_load_settings", "disabled");
@@ -1037,12 +1237,13 @@ int16_t input_state(unsigned port, unsigned device, unsigned index, unsigned id)
     if (player == 0 && h.hold_input)
         return 0;
     const bool two = h.wii.active && h.wii.controller == porpoise::pad::WiiTwoControllers;
-    if (two && port > 0)
-        return 0; /* both controllers are player 1's Remote and Nunchuk */
+    if (two && port == 1)
+        return 0; /* the first two controllers are player 1's Remote and Nunchuk */
     const porpoise::pad::State &pad = frame_pad(player);
     /* With two controllers the second is the Nunchuk: its buttons and stick. */
     const porpoise::pad::State &nunchuk_pad = frame_pad(1);
-    const std::uint16_t joypad = std::uint16_t(pad.joypad | (two ? nunchuk_pad.nunchuk : 0));
+    const bool with_nunchuk = two && port == 0; /* (players 3 and 4 have their own) */
+    const std::uint16_t joypad = std::uint16_t(pad.joypad | (with_nunchuk ? nunchuk_pad.nunchuk : 0));
     switch (device)
     {
     case RETRO_DEVICE_JOYPAD:
@@ -1071,7 +1272,7 @@ int16_t input_state(unsigned port, unsigned device, unsigned index, unsigned id)
         return 0;
     }
     case RETRO_DEVICE_ANALOG:
-        if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT && two)
+        if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT && with_nunchuk)
             return id == RETRO_DEVICE_ID_ANALOG_X ? nunchuk_pad.left_x : nunchuk_pad.left_y;
         {
             /* A stick turned around, for a game that moves the other way. */
@@ -1201,7 +1402,12 @@ void set_wii(const porpoise::pad::WiiConfig &config)
 {
     if (!h.wii.active)
         return;
-    const bool device_changed = config.controller != h.wii.controller || config.motion_plus != h.wii.motion_plus;
+    bool device_changed = config.motion_plus != h.wii.motion_plus;
+    for (int p = 0; p < porpoise::pad::kMaxPlayers; ++p)
+        device_changed |= porpoise::pad::for_player(config, p).controller != porpoise::pad::for_player(h.wii, p).controller;
+    device_changed |= config.real_remotes != h.wii.real_remotes;
+    if (config.real_remotes && !h.wii.real_remotes)
+        start_dolphinbar_log();
     /* (the same device for the GameCube controller either way: re-plugged all the same, harmlessly) */
     h.wii = config;
     h.wii.active = true;
@@ -1336,6 +1542,25 @@ void set_stick_shape(int sensitivity, int deadzone)
     static constexpr float kDead[4] = {0.0f, 0.06f, 0.12f, 0.20f};
     h.stick_power = kPower[std::clamp(sensitivity, 0, 3)];
     h.stick_dead = kDead[std::clamp(deadzone, 0, 3)];
+}
+
+std::atomic<bool> g_dynres_on{false};
+std::atomic<int> g_dynres_base{3};
+std::atomic<int> g_dynres_seq{0}; /* changes when either does */
+std::atomic<int> g_dynres_start{0};
+std::atomic<int> g_dynres_now{0};
+
+void set_dynamic_resolution(bool on, int base, int start)
+{
+    g_dynres_on = on;
+    g_dynres_base = std::clamp(base, 1, 6);
+    g_dynres_start = start > 0 && start < g_dynres_base.load() ? start : 0;
+    ++g_dynres_seq;
+}
+
+int dynamic_resolution_level()
+{
+    return g_dynres_on.load() ? g_dynres_now.load() : 0;
 }
 
 void set_player1_port(int port)
@@ -1493,10 +1718,25 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
     {
         ~ForgetHooks() { g_run_hooks = nullptr; }
     } forget_hooks;
+    /* The menus' controller test lets go of the DolphinBar before Dolphin can
+     * look for Wii Remotes, and may have it again once the game has ended. */
+    porpoise::dolphinbar::hold_for_game();
+    /* A real Wii Remote's HOME held for a second: the in-game menu. */
+    porpoise::usbhid::set_home_menu(true);
+    struct ReleaseDolphinBar
+    {
+        ~ReleaseDolphinBar()
+        {
+            porpoise::usbhid::set_home_menu(false);
+            porpoise::dolphinbar::release_after_game();
+        }
+    } release_dolphinbar;
     status("Loading Dolphin");
     mkdir(PORPOISE_APP "/porpoise", 0777);
     mkdir(paths.saves, 0777);
     h.log = std::fopen(paths.log, "w");
+    if (h.wii.real_remotes)
+        start_dolphinbar_log();
 
     ps5::debug::mark(game_path);
     {
@@ -1595,12 +1835,15 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
     h.p1_port = h.wii.active ? 0 : std::clamp(h.p1_port_want.load(), 0, porpoise::pad::kMaxPlayers - 1);
     for (int port = 0; port < porpoise::pad::kMaxPlayers; ++port)
     {
-        const bool two = h.wii.active && h.wii.controller == porpoise::pad::WiiTwoControllers;
         const int player = player_of(unsigned(port));
-        h.plugged[port] = player == 0 || (porpoise::pad::connected(player) && !two);
+        /* Real Wii Remotes (CroCop86): all four ports wait for one, whoever has a DualSense. */
+        h.plugged[port] = player == 0 || (player_here(player) && !nunchuk_port(port)) || h.wii.real_remotes;
         if (h.plugged[port])
             h.api.set_controller_port_device(unsigned(port), port_device(port));
     }
+    h.ports_real = h.wii.real_remotes;
+    if (h.wii.real_remotes && h.log)
+        std::fprintf(h.log, "[porpoise] real Wii Remotes in every port (DolphinBar)\n");
     if (h.wii.active && h.log)
         std::fprintf(h.log,
                      "[porpoise] Wii controller %d, pointer %d, grip %d, motion %s, shake %s, speed %d, screen %.1f x "
@@ -1644,7 +1887,13 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
     if (hooks.device_closing)
         hooks.device_closing(hooks.user);
     porpoise::vk::close_device();
-    if (!porpoise::vk::open_device(h.negotiation))
+    /* 5.0: the patched core takes extra device features (Lossless Scaling
+     * frame generation's) through porpoise_set_device_chain; an older core
+     * without it gets none. */
+    using SetDeviceChain = void (*)(void *);
+    const auto set_device_chain =
+        reinterpret_cast<SetDeviceChain>(ps5_core_dlsym(h.library, "porpoise_set_device_chain"));
+    if (!porpoise::vk::open_device(h.negotiation, set_device_chain))
     {
         fail(Failure::Graphics, "");
         porpoise::mic::close_all();
@@ -1663,6 +1912,11 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
     ps5::debug::mark("core: context_reset done; running");
     /* Only now, with no early way out left before the game runs: the thread
      * must stop before the core goes (it does, after the loop). */
+    /* Real Wii Remotes Dolphin connects to or takes off the game's ports (the
+     * patched core keeps them): the notices, and dolphinbar.log. */
+    using TakeWiimoteEvent = int (*)(int *, int *);
+    const auto take_wiimote_event =
+        reinterpret_cast<TakeWiimoteEvent>(ps5_core_dlsym(h.library, "porpoise_take_wiimote_event"));
     if (playback.controller_speakers)
     {
         /* The patched core hands each Remote's sound over; an older core
@@ -1678,11 +1932,14 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
     if (playback.audio_pull)
     {
         auto pull = reinterpret_cast<porpoise::audio::PullFn>(ps5_core_dlsym(h.library, "porpoise_audio_pull"));
+        auto pull_surround = reinterpret_cast<porpoise::audio::PullSurroundFn>(
+            ps5_core_dlsym(h.library, "porpoise_audio_pull_surround"));
         auto queue = reinterpret_cast<porpoise::audio::QueueFn>(ps5_core_dlsym(h.library, "porpoise_audio_queue"));
         auto config =
             reinterpret_cast<porpoise::audio::ConfigFn>(ps5_core_dlsym(h.library, "porpoise_audio_pull_config"));
         if (pull && queue && config)
-            porpoise::audio::start_pull(pull, queue, config, playback.audio_buffer_ms, playback.audio_fill);
+            porpoise::audio::start_pull(pull, pull_surround, queue, config, playback.audio_buffer_ms,
+                                        playback.audio_fill, playback.audio_surround);
         else
             ps5::debug::mark("core: no audio pull in this core: its sound is pushed (Classic)");
     }
@@ -1692,7 +1949,18 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
     /* Where a frame's time goes (the log every 10 s). */
     using PerfFn = unsigned (*)(double *, double *, double *);
     const auto perf_take = reinterpret_cast<PerfFn>(ps5_core_dlsym(h.library, "porpoise_perf_take"));
-    if (perf_take)
+    /* 4.6: the GPU's share, the shaders made while the game waited, one core or two. */
+    struct Perf2
+    {
+        double cpu_ms, cpu_max_ms, gpu_ms, gpu_wait_ms, shader_ms;
+        unsigned frames, shaders;
+        int single_core;
+    };
+    using Perf2Fn = unsigned (*)(Perf2 *, unsigned);
+    const auto perf_take2 = reinterpret_cast<Perf2Fn>(ps5_core_dlsym(h.library, "porpoise_perf_take2"));
+    if (perf_take2)
+        perf_take2(nullptr, 0); /* from now */
+    else if (perf_take)
         perf_take(nullptr, nullptr, nullptr); /* from now */
     if (const char *cpus = std::getenv("PORPOISE_VIDEO_THREAD_CPUS"))
     {
@@ -1739,6 +2007,7 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
      * SET_SYSTEM_AV_INFO when a PAL game goes 50 -> 60), so the check below
      * compares against this, not against h.fps. */
     double paced_hz = content_hz();
+    unsigned virtual_seen = porpoise::vk::virtual_vblank_changes();
     pacer.start(paced_hz, "game");
     porpoise::framegen::begin_game(playback.debug_dir);
     /* The frame statistics' second (frame generation's and the detailed FPS
@@ -1746,6 +2015,17 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
     long long stat_start = monotonic_ns(), stat_run_ns = 0, stat_run_max_ns = 0, stat_present_ns = 0,
               stat_pace_ns = 0, stat_misses_at = 0;
     unsigned stat_frames = 0;
+    /* The debug folder's performance (a line a second): the longest frame, the
+     * stutters, the speed, Dolphin's threads (porpoise_perf_take, taken each
+     * second and summed for the 10-second log). */
+    const long long game_start_ns = monotonic_ns();
+    long long sec_last_frame = 0, sec_worst_ns = 0;
+    int sec_stutters = 0;
+    unsigned long long sec_samples_at = 0;
+    unsigned sec_frames_shown = 0;
+    long long sec_audio_wait_at = 0;
+    double win_cpu = 0, win_gpu = 0, win_cpu_max = 0;
+    unsigned win_steps = 0;
     long long window_start = monotonic_ns();
     unsigned long long window_frames = 0, window_samples = 0;
     long long window_audio_wait_us = 0;
@@ -1762,13 +2042,120 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
     int jit_frames = 0, jit_described = 0; /* Performance report: the hot code, told now and then */
     Exit exit = Exit::Home;
     bool paused = false, combo_was = false;
+    /* 5.0: Dynamic Resolution. Every half second, the game's speed. Slow
+     * (under 93%) for three seconds: a notch down, and four seconds later a
+     * look at whether it helped. If not, the GPU wasn't what held it back:
+     * the notch goes back and no other is tried for two minutes. Full speed
+     * for thirty seconds: a notch back up toward the chosen one; slow again
+     * within ten seconds of that, it goes back down and stays for five
+     * minutes. The first twenty seconds (loading, shaders) are left alone. */
+    struct DynRes
+    {
+        int seq = -1, base = 3, now = 3;
+        long long started = 0, slow_since = 0, fast_since = 0, check_at = 0, raised_at = 0, hold_until = 0;
+        double sum = 0, before = 0;
+        int n = 0;
+        bool resume = false; /* the remembered level is still to be put on */
+        void apply(int level, const char *why)
+        {
+            now = level;
+            g_dynres_now = level;
+            set_option("dolphin_efb_scale", std::to_string(level).c_str());
+            char line[120];
+            std::snprintf(line, sizeof line, "core: dynamic resolution: %dx (%s)", level, why);
+            ps5::debug::mark(line);
+            if (h.log)
+                std::fprintf(h.log, "[porpoise] %s\n", line);
+        }
+        void sample(long long t, double speed, bool skip)
+        {
+            if (seq != g_dynres_seq.load())
+            {
+                const bool first = seq < 0;
+                seq = g_dynres_seq.load();
+                base = now = g_dynres_base.load();
+                g_dynres_now = now;
+                slow_since = fast_since = check_at = raised_at = hold_until = 0;
+                started = t;
+                /* 5.0: where this game settled last time, from its start (only
+                 * when the game starts, not when the player changes it). */
+                resume = first && g_dynres_start.load() > 0;
+            }
+            if (resume && g_dynres_on.load())
+            {
+                resume = false;
+                apply(g_dynres_start.load(), "where this game settled last time");
+                hold_until = t + 60'000'000'000LL; /* a minute before it tries higher */
+            }
+            if (!g_dynres_on.load() || skip || t - started < 20'000'000'000LL)
+            {
+                slow_since = fast_since = 0;
+                return;
+            }
+            if (check_at)
+            {
+                sum += speed;
+                ++n;
+                if (t >= check_at)
+                {
+                    const double after = sum / std::max(1, n);
+                    check_at = 0;
+                    if (after < before + 3.0 && now < base)
+                    {
+                        apply(now + 1, "a lower one didn't help: the GPU isn't what holds it back");
+                        hold_until = t + 120'000'000'000LL;
+                    }
+                }
+                return;
+            }
+            const bool slow = speed < 93.0, fast = speed >= 99.0;
+            slow_since = slow ? (slow_since ? slow_since : t) : 0;
+            fast_since = fast ? (fast_since ? fast_since : t) : 0;
+            if (slow && raised_at && t - raised_at < 10'000'000'000LL && now > 1)
+            {
+                apply(now - 1, "slow again after going up");
+                raised_at = 0;
+                hold_until = t + 300'000'000'000LL;
+                slow_since = 0;
+                return;
+            }
+            if (t < hold_until)
+                return;
+            if (slow_since && t - slow_since >= 3'000'000'000LL && now > 1)
+            {
+                before = speed;
+                apply(now - 1, "running slow");
+                check_at = t + 4'000'000'000LL;
+                sum = 0;
+                n = 0;
+                slow_since = 0;
+            }
+            else if (fast_since && t - fast_since >= 30'000'000'000LL && now < base)
+            {
+                apply(now + 1, "room again");
+                raised_at = t;
+                fast_since = 0;
+            }
+        }
+    } dynres;
     for (;;)
     {
         const porpoise::pad::State &pad = porpoise::pad::poll();
+        for (int port = 0, connected = 0; take_wiimote_event && take_wiimote_event(&port, &connected);)
+        {
+            porpoise::dolphinbar::push_notice(port + 1, connected != 0);
+            porpoise::dolphinbar::log("Dolphin: a real Wii Remote %s the game's port %d", connected ? "connected to" : "taken off", port + 1);
+        }
+        {
+            /* An attachment plugged into or out of a real Remote: a notice. */
+            int iface = 0;
+            bool plugged = false;
+            while (porpoise::usbhid::take_attachment_event(iface, plugged))
+                porpoise::dolphinbar::push_attachment_notice(iface + 1, plugged, "");
+        }
         publish_frame_pads();
         log_motion();
         /* A controller that joins mid-game is plugged into its GameCube port. */
-        const bool two_controllers = h.wii.active && h.wii.controller == porpoise::pad::WiiTwoControllers;
         /* 4.0: Player 1's Port changed (the in-game menu): player 1's
          * controller goes into its new port, out of the old one. */
         if (!h.wii.active && h.p1_port_want.load() != h.p1_port)
@@ -1777,7 +2164,7 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
             for (int port = 0; port < porpoise::pad::kMaxPlayers; ++port)
             {
                 const int player = player_of(unsigned(port));
-                const bool want = player == 0 || porpoise::pad::connected(player);
+                const bool want = player == 0 || player_here(player);
                 if (want != h.plugged[port])
                 {
                     h.plugged[port] = want;
@@ -1787,16 +2174,22 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
             ps5::debug::mark_value("core: player 1 in GameCube port", h.p1_port + 1);
         }
         for (int port = 0; port < porpoise::pad::kMaxPlayers; ++port)
-            if (!h.plugged[port] && porpoise::pad::connected(player_of(unsigned(port))) && !two_controllers)
+            if (!h.plugged[port] && player_here(player_of(unsigned(port))) && !nunchuk_port(port))
             {
                 h.plugged[port] = true;
                 h.api.set_controller_port_device(unsigned(port), port_device(port));
                 ps5::debug::mark_value("core: a controller joined; player", port + 1);
+                /* Their Remote has the Nunchuk: its motion is set up again,
+                 * with their port in it. */
+                if (h.wii.active && port > 0 &&
+                    nunchuk_device(porpoise::pad::for_player(h.wii, player_of(unsigned(port))).controller))
+                    nunchuk_motion_step(true);
                 if (h.log)
                     std::fprintf(h.log, "[porpoise] player %d joined\n", port + 1);
             }
-        /* Options + touch pad: the in-game menu, which pauses the game. */
-        const bool combo = pad.ps_menu_combo;
+        /* Options + touch pad, or a real Wii Remote's HOME held: the in-game
+         * menu, which pauses the game. */
+        const bool combo = pad.ps_menu_combo || porpoise::usbhid::take_home_hold() || porpoise::ns2gc::take_home_press();
         const bool combo_pressed = combo && !combo_was;
         combo_was = combo;
         if (h.hold_input && pad.buttons == 0)
@@ -1886,6 +2279,7 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
                     }
                 }
                 /* Quick resume: the game as it was left, for next time. */
+                const long long resume_from = monotonic_ns();
                 if (keep_resume)
                 {
                     const bool kept = save_state(resume_here);
@@ -1901,6 +2295,8 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
                             std::remove((old.substr(0, old.size() - 6) + ".png").c_str());
                     }
                     ps5::debug::mark(kept ? "core: quick resume kept" : "core: quick resume could not be kept");
+                    ps5::debug::mark_value("core: closing: quick resume saved, ms",
+                                           int((monotonic_ns() - resume_from) / 1000000));
                 }
                 break;
             }
@@ -1975,9 +2371,15 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
              * Two-controller play has only the Remote (port 0): the second
              * controller is its Nunchuk, not a second Remote. */
             h.wii_changed = false;
-            const bool two = h.wii.active && h.wii.controller == porpoise::pad::WiiTwoControllers;
+            /* Real Wii Remotes (CroCop86): every port takes one. Back to the DualSense
+             * from them: the ports without a controller are emptied. */
+            const bool was_real = h.ports_real;
+            h.ports_real = h.wii.real_remotes;
             for (int port = 1; port < porpoise::pad::kMaxPlayers; ++port)
-                if (two && h.plugged[port])
+                if (h.wii.real_remotes)
+                    h.plugged[port] = true; /* given its device below */
+                else if (h.plugged[port] &&
+                         (nunchuk_port(port) || (was_real && !porpoise::pad::playing(player_of(unsigned(port))))))
                 {
                     h.api.set_controller_port_device(unsigned(port), RETRO_DEVICE_NONE);
                     h.plugged[port] = false;
@@ -2079,6 +2481,13 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
                 h.aspect = now_av.geometry.aspect_ratio;
             if (now_av.timing.fps > 10.0 && now_av.timing.fps < 200.0)
                 h.fps = now_av.timing.fps;
+            /* Frame generation turned on or off under VRR: the vblank the
+             * pacing waits on changed (its own clock, or none). */
+            if (porpoise::vk::virtual_vblank_changes() != virtual_seen)
+            {
+                virtual_seen = porpoise::vk::virtual_vblank_changes();
+                pacer.start(paced_hz, "game");
+            }
             if (std::fabs(content_hz() - paced_hz) > 0.5)
             {
                 char line[120];
@@ -2143,8 +2552,72 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
             stat_present_ns += pace_start - present_start;
             stat_pace_ns += t - pace_start;
             ++stat_frames;
+            {
+                /* The frame's length, frame to frame (a gap of a second or more is
+                 * the menu, not a stutter). */
+                const long long budget_ns = static_cast<long long>(1e9 / std::max(10.0, paced_hz));
+                if (sec_last_frame)
+                {
+                    const long long d = t - sec_last_frame;
+                    if (d < 1'000'000'000LL)
+                    {
+                        sec_worst_ns = std::max(sec_worst_ns, d);
+                        if (d > budget_ns * 3 / 2)
+                            ++sec_stutters;
+                    }
+                }
+                sec_last_frame = t;
+                ++sec_frames_shown;
+            }
             if (t - stat_start >= 1'000'000'000LL)
             {
+                {
+                    const double secs = double(t - stat_start) / 1e9;
+                    double cpu_ms = 0, cpu_max_ms = 0, gpu_ms = 0;
+                    Perf2 p2{};
+                    unsigned steps = 0;
+                    if (perf_take2)
+                    {
+                        steps = perf_take2(&p2, sizeof p2);
+                        cpu_ms = p2.cpu_ms, cpu_max_ms = p2.cpu_max_ms, gpu_ms = p2.gpu_ms;
+                    }
+                    else if (perf_take)
+                        steps = perf_take(&cpu_ms, &cpu_max_ms, &gpu_ms);
+                    win_cpu += cpu_ms * steps;
+                    win_gpu += gpu_ms * steps;
+                    win_cpu_max = std::max(win_cpu_max, cpu_max_ms);
+                    win_steps += steps;
+                    const unsigned long long samples = h.samples_in - sec_samples_at;
+                    sec_samples_at = h.samples_in;
+                    porpoise::debuglog::PerfSecond ps;
+                    ps.t = float((t - game_start_ns) / 1e9);
+                    ps.fps = float(sec_frames_shown / secs);
+                    ps.game_hz = float(paced_hz);
+                    ps.speed = float(pulling ? 100.0 * stat_frames * runs / secs / (h.fps > 10.0 ? h.fps : 60.0)
+                                             : 100.0 * samples / secs / std::max(1.0, double(h.sample_rate)));
+                    ps.worst_ms = float(sec_worst_ns / 1e6);
+                    ps.stutters = sec_stutters;
+                    ps.cpu_ms = float(cpu_ms);
+                    ps.cpu_max_ms = float(cpu_max_ms);
+                    ps.gpu_ms = float(gpu_ms);
+                    ps.gpu_wait_ms = float(p2.gpu_wait_ms);
+                    ps.shader_ms = float(p2.shader_ms);
+                    ps.shaders = int(p2.shaders);
+                    ps.single_core = p2.single_core != 0;
+                    const double n = std::max(1.0, double(stat_frames));
+                    ps.run_ms = float(stat_run_ns / 1e6 / n);
+                    ps.present_ms = float(stat_present_ns / 1e6 / n);
+                    ps.pace_ms = float(stat_pace_ns / 1e6 / n);
+                    ps.misses = int(pacer.misses_total() - stat_misses_at);
+                    ps.audio_wait_ms = float((window_audio_wait_us - sec_audio_wait_at) / 1000.0 / secs);
+                    sec_audio_wait_at = window_audio_wait_us;
+                    ps.fast = runs > 1;
+                    if (rate_checked)
+                        porpoise::debuglog::perf_second(ps);
+                    sec_worst_ns = 0;
+                    sec_stutters = 0;
+                    sec_frames_shown = 0;
+                }
                 const double n = double(stat_frames);
                 const long long misses = pacer.misses_total();
                 porpoise::framegen::note_loop(stat_run_ns / 1e6 / n, stat_run_max_ns / 1e6, stat_present_ns / 1e6 / n,
@@ -2165,6 +2638,7 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
             measured_fps = fps_frames * 1e9 / double(std::max(1LL, t - fps_start));
             fps_start = t;
             fps_frames = 0;
+            dynres.sample(t, 100.0 * measured_fps / std::max(10.0, paced_hz), paused || fast_forward() > 1);
         }
         if (frames == 1)
             since_launch("core: first frame run, ms after the launch");
@@ -2189,8 +2663,12 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
             if (window_frames)
             {
                 const double n = double(window_frames);
-                double cpu_ms = 0, cpu_max_ms = 0, gpu_ms = 0;
-                const unsigned steps = perf_take ? perf_take(&cpu_ms, &cpu_max_ms, &gpu_ms) : 0;
+                /* (Dolphin's threads, from the seconds' takes) */
+                const double cpu_ms = win_steps ? win_cpu / win_steps : 0.0, cpu_max_ms = win_cpu_max,
+                             gpu_ms = win_steps ? win_gpu / win_steps : 0.0;
+                const unsigned steps = win_steps;
+                win_cpu = win_gpu = win_cpu_max = 0;
+                win_steps = 0;
                 std::fprintf(h.log,
                              "[porpoise] frame time: core %.1f ms (max %.1f; Dolphin's CPU thread %.1f ms, max %.1f, "
                              "video loop busy %.1f ms, %u steps), overlay %.1f ms, present %.1f ms, pacing %.1f ms\n",
@@ -2209,6 +2687,7 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
             window_frames = 0;
             window_samples = h.samples_in;
             window_audio_wait_us = 0;
+            sec_audio_wait_at = 0;
             window_present_wait_ms = 0;
             window_run_ns = window_hook_ns = window_present_ns = window_pace_ns = 0;
             window_run_max_ns = 0;
@@ -2217,6 +2696,15 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
 
     h.running = false;
     h.fast_forward = 1;
+    /* How long each part of closing takes, for the trace (closing felt slow). */
+    long long close_at = monotonic_ns();
+    auto close_step = [&](const char *what) {
+        const long long now = monotonic_ns();
+        char line[96];
+        std::snprintf(line, sizeof line, "core: closing: %s, %.0f ms", what, (now - close_at) / 1e6);
+        ps5::debug::mark(line);
+        close_at = now;
+    };
     porpoise::framegen::end_game();
     porpoise::mic::close_all(); /* no game listening any more */
     porpoise::speaker::stop();   /* before the core and its mixer go */
@@ -2224,6 +2712,7 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
     porpoise::audio::set_pull_paused(false);
     porpoise::audio::set_fast_forward(false);
     porpoise::audio::flush();
+    close_step("sound and extras stopped");
     porpoise::vk::close();
     /* Everything Porpoise made on the core's device goes before the core
      * takes the device down with it. */
@@ -2232,12 +2721,24 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
     porpoise::vk::close_device();
     if (h.hw.context_destroy)
         h.hw.context_destroy();
+    close_step("graphics closed");
     /* An unlock still on its way gets a few seconds before the game goes. */
     porpoise::ra::finish_game(h.library, 5000);
+    porpoise::ns2gc::set_rumble(false);
+    if (h.ports_real)
+        dolphinbar_log(("Porpoise: the game ends; what was seen:\n" + porpoise::usbhid::describe()).c_str());
+    close_step("achievements");
     h.api.unload_game();
+    close_step("Dolphin stopped the game");
     porpoise::ra::end_game();
+    if (h.ports_real)
+        dolphinbar_log("Porpoise: the game is unloaded, Dolphin closes (its Wii Remote threads end)");
     h.api.deinit();
+    close_step("Dolphin shut down");
     unload_core();
+    if (h.ports_real)
+        dolphinbar_log("Porpoise: Dolphin closed");
+    close_step("core unloaded");
     ps5::debug::mark("core: game closed");
     if (h.log)
         std::fclose(h.log);

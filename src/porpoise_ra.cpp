@@ -399,14 +399,28 @@ std::string badge_path(const std::string &url)
 void popup(const std::string &caption, const std::string &title, const std::string &text, const std::string &image,
            porpoise::notify::Sound sound, bool trophy)
 {
-    if (porpoise::notify::rich_state() != 0)
+    const int state = porpoise::notify::rich_state();
+    if (state == 1)
     {
         porpoise::notify::rich(title, text, image, sound, trophy);
         return;
     }
+    GameToast toast{caption, title, text, badge_path(image), trophy};
+    if (state < 0)
+    {
+        /* Not known yet whether the console's own toasts work: try them, and
+         * draw it over the game if they don't (issue #55: the first popup of a
+         * session came out as a plain notification). */
+        porpoise::notify::rich_or(title, text, image, sound, trophy, [toast] {
+            std::lock_guard<std::mutex> lock(g_toast_lock);
+            if (g_toasts.size() < 16)
+                g_toasts.push_back(toast);
+        });
+        return;
+    }
     std::lock_guard<std::mutex> lock(g_toast_lock);
     if (g_toasts.size() < 16)
-        g_toasts.push_back({caption, title, text, badge_path(image), trophy});
+        g_toasts.push_back(toast);
 }
 
 enum Kind

@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,minimum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#dfe2e8">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Porpoise Remote</title>
+<style>
+:root{--u:4px;--body:#f1f2f5;--bodyHi:#f7f8fa;--btn:#f6f7f9;--btnHi:#ffffff;--btnLo:#e4e6eb;--btnEdge:#c3c7d0;--ink:#5a5f6a;--shadow:rgba(20,26,40,.2);--pad:#f4f5f7;--rim:inset 0 1.5px 0 rgba(255,255,255,.8),inset 0 -2px 3px rgba(0,0,0,.07);--bodyRim:inset 0 1.5px 0 rgba(255,255,255,.9),inset 0 0 0 1px rgba(255,255,255,.5),inset 0 -3px 8px rgba(40,50,70,.08);--aTop:#fdfdfe;--aMid:#eef0f4;--aLo:#dcdfe6;--aRim:rgba(255,255,255,.95);--aWell:#e4e6eb;--aWellEdge:#c5c9d2;--aCatch:rgba(255,255,255,.95);--aShade:rgba(110,120,140,.22);--aInk:#9a9fa9;--aLetter:rgba(255,255,255,.9)}
+.black{--body:#1a1b1e;--bodyHi:#1e1f23;--btn:#25272b;--btnHi:#2c2e33;--btnLo:#1d1e22;--btnEdge:#0a0b0c;--ink:#d2d5db;--shadow:rgba(0,0,0,.55);--pad:#232529;--rim:inset 0 1px 0 rgba(255,255,255,.09);--bodyRim:inset 0 1px 0 rgba(255,255,255,.07),inset 0 0 0 1px rgba(255,255,255,.04);--aTop:#3a3d44;--aMid:#2b2d32;--aLo:#202125;--aRim:rgba(255,255,255,.14);--aWell:#0f1012;--aWellEdge:#2a2c31;--aCatch:rgba(255,255,255,.07);--aShade:rgba(0,0,0,.4);--aInk:#d6d9df;--aLetter:rgba(0,0,0,.6)}
+*{box-sizing:border-box;touch-action:none;-webkit-tap-highlight-color:transparent}
+html{background:#dfe2e8;color-scheme:light}html.black{background:#0b0c0e;color-scheme:dark}
+html,body{margin:0;height:100%;color:#c9d3ff;font:600 15px -apple-system,system-ui,sans-serif;
+overflow:hidden;position:fixed;inset:0;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-text-size-adjust:100%}
+/* the Remote: the whole screen, along its long side; its parts in --u (set from the screen's size) */
+#stage{position:fixed;left:calc(env(safe-area-inset-left) + 8px);right:calc(env(safe-area-inset-right) + 8px);
+top:calc(env(safe-area-inset-top) + 6px);bottom:calc(env(safe-area-inset-bottom) + 6px)}
+#remote{position:absolute;background:linear-gradient(180deg,var(--bodyHi),var(--body));border-radius:calc(var(--u)*8);
+box-shadow:0 12px 34px var(--shadow),var(--bodyRim);display:flex;flex-direction:column;align-items:center;padding:calc(var(--u)*5) 0}
+.t{display:block;transition:transform .2s}.side .t{transform:rotate(90deg)}
+.b{position:relative;display:flex;align-items:center;justify-content:center;color:var(--ink);
+background:linear-gradient(180deg,var(--btnHi) 0,var(--btn) 45%,var(--btnLo) 100%);border:1px solid var(--btnEdge);
+box-shadow:0 calc(var(--u)*.8) 0 var(--btnEdge),0 calc(var(--u)*1.6) calc(var(--u)*2.6) var(--shadow),var(--rim);
+transition:transform .05s,box-shadow .05s}
+.b.down{transform:translateY(calc(var(--u)*.6));box-shadow:0 calc(var(--u)*.2) 0 var(--btnEdge),0 2px 4px var(--shadow),inset 0 2px 5px rgba(0,0,0,.18)}
+#ptop{display:flex;width:100%;padding:0 calc(var(--u)*9);align-items:center;justify-content:space-between}
+#power{width:calc(var(--u)*12);height:calc(var(--u)*12);border-radius:50%}
+#power svg{width:55%;height:55%}
+#status{display:flex;align-items:center;gap:calc(var(--u)*1.6);height:calc(var(--u)*7);padding:0 calc(var(--u)*2.6);border-radius:calc(var(--u)*3.5);
+background:rgba(128,134,148,.14);font:700 calc(var(--u)*2.7)/1 -apple-system,system-ui,sans-serif;color:var(--ink)}
+#link{width:calc(var(--u)*1.8);height:calc(var(--u)*1.8);border-radius:50%;background:#e0a23a}#link.on{background:#35c47c}
+#dpad{position:relative;width:calc(var(--u)*38);height:calc(var(--u)*38);margin-top:calc(var(--u)*2);
+filter:drop-shadow(0 calc(var(--u)*.7) 0 var(--btnEdge)) drop-shadow(0 0 .6px var(--btnEdge)) drop-shadow(0 calc(var(--u)*1.4) calc(var(--u)*2) var(--shadow))}
+#dpad .cross{position:absolute;inset:0;background:linear-gradient(180deg,var(--btnHi),var(--pad) 40%,var(--btnLo));
+clip-path:polygon(34% 2%,66% 2%,66% 34%,98% 34%,98% 66%,66% 66%,66% 98%,34% 98%,34% 66%,2% 66%,2% 34%,34% 34%)}
+#dpad .z{position:absolute;width:34%;height:34%;z-index:2;display:flex;align-items:center;justify-content:center}
+#dpad .z i{display:block;width:30%;height:3px;border-radius:2px;background:var(--ink);opacity:.35}
+#dpad .z.down i{opacity:1}
+#up{left:33%;top:0}#down{left:33%;bottom:0}#left{left:0;top:33%}#right{right:0;top:33%}
+#up i,#down i{width:3px!important;height:30%!important}
+#A{width:calc(var(--u)*28);height:calc(var(--u)*28);border-radius:50%;margin-top:calc(var(--u)*4);
+font:400 calc(var(--u)*8.5)/1 -apple-system,system-ui,sans-serif;color:var(--aInk);text-shadow:0 1px 0 var(--aLetter);
+border:1px solid var(--aRim);
+background:radial-gradient(circle at 50% 30%,var(--aTop) 0,var(--aMid) 58%,var(--aLo) 100%);
+box-shadow:0 0 0 calc(var(--u)*.9) var(--aWell),0 0 0 calc(var(--u)*1.1) var(--aWellEdge),0 calc(var(--u)*1.6) calc(var(--u)*2.6) var(--shadow),
+inset 0 calc(var(--u)*-1.3) calc(var(--u)*1.8) var(--aCatch),inset 0 calc(var(--u)*1.1) calc(var(--u)*2.2) var(--aShade)}
+#A.down{transform:translateY(calc(var(--u)*.4)) scale(.985);box-shadow:0 0 0 calc(var(--u)*.9) var(--aWell),0 0 0 calc(var(--u)*1.1) var(--aWellEdge),
+inset 0 calc(var(--u)*-.6) calc(var(--u)*1.2) var(--aCatch),inset 0 calc(var(--u)*1.8) calc(var(--u)*3) var(--aShade)}
+#B{width:calc(var(--u)*44);height:calc(var(--u)*12);border-radius:calc(var(--u)*6);margin-top:calc(var(--u)*4.5);
+font:700 calc(var(--u)*4.6)/1 -apple-system,system-ui,sans-serif}
+#row{display:flex;width:calc(var(--u)*70);justify-content:space-between;align-items:center;margin-top:calc(var(--u)*5)}
+.small{width:calc(var(--u)*15);height:calc(var(--u)*15);border-radius:50%;font:600 calc(var(--u)*6)/1 -apple-system,system-ui,sans-serif}
+#home svg{width:46%;height:46%}
+#theme span{display:flex;width:100%;height:100%;align-items:center;justify-content:center}
+#grill{display:grid;grid-template-columns:repeat(3,calc(var(--u)*1.6));gap:calc(var(--u)*1.8) calc(var(--u)*2.4);margin-top:auto}
+#grill i{width:calc(var(--u)*1.6);height:calc(var(--u)*1.6);border-radius:50%;background:#0d0e10;opacity:.6}
+.num{width:calc(var(--u)*16);height:calc(var(--u)*16);border-radius:50%;font:600 calc(var(--u)*6)/1 -apple-system,system-ui,sans-serif}
+#one{margin-top:auto}#two{margin-top:calc(var(--u)*3.5)}
+#leds{display:flex;gap:calc(var(--u)*6);justify-content:center;margin-top:calc(var(--u)*4.5)}
+#leds i{width:calc(var(--u)*2.4);height:calc(var(--u)*2.4);border-radius:2px;background:#15161a;box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
+#leds i.on{background:#2b7de9;box-shadow:0 0 calc(var(--u)*2.5) #2b7de9}
+#tools{display:flex;gap:calc(var(--u)*2.4);margin-top:calc(var(--u)*4.5)}
+.chip{width:calc(var(--u)*10.5);height:calc(var(--u)*10.5);padding:0;border-radius:50%;border:1px solid var(--btnEdge);
+background:linear-gradient(180deg,var(--btnHi) 0,var(--btn) 45%,var(--btnLo) 100%);color:var(--ink);display:flex;align-items:center;justify-content:center;
+box-shadow:0 calc(var(--u)*.6) 0 var(--btnEdge),0 calc(var(--u)*1.2) calc(var(--u)*2) var(--shadow),var(--rim);transition:transform .05s,box-shadow .05s}
+.chip svg{width:54%;height:54%}
+.chip:active{transform:translateY(calc(var(--u)*.5));box-shadow:0 calc(var(--u)*.15) 0 var(--btnEdge),0 2px 4px var(--shadow),inset 0 2px 5px rgba(0,0,0,.18)}
+.chip.on{color:#2b7de9}
+#theme .sun{display:none}.black #theme .sun{display:flex}.black #theme .moon{display:none}
+/* the touch pad */
+#pad{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:16px}
+#tv{position:relative;width:min(100%,calc((100% - 80px)*16/9));aspect-ratio:16/9;border-radius:22px;background:var(--well);box-shadow:inset 0 2px 10px var(--cshadow);max-height:80%}
+#dot{position:absolute;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;left:50%;top:50%;
+border:3px solid #2b7de9;box-shadow:0 0 0 6px rgba(43,125,233,.18);opacity:.4}
+#dot.down{opacity:1}
+#padback{height:54px;padding:0 26px;border-radius:99px;border:none;background:var(--pill);color:var(--pillInk);font:700 16px -apple-system,system-ui,sans-serif;box-shadow:0 6px 18px var(--cshadow)}
+body.touch #remote{display:none}body.touch #pad{display:flex}
+/* sheets: the guide, calibration, trusting Porpoise: Porpoise's glass */
+:root{--sheet:rgba(226,229,235,.7);--card:rgba(255,255,255,.86);--cardEdge:rgba(255,255,255,.95);--head:#3a3e45;--text:#5a5f6a;
+--pill:#fff;--pillInk:#3a3e45;--mainBg:#3a3e45;--mainInk:#fff;--well:#e3e6ec;--cshadow:rgba(40,50,70,.22)}
+.black{--sheet:rgba(8,9,12,.72);--card:rgba(38,40,46,.92);--cardEdge:rgba(255,255,255,.1);--head:#f1f2f5;--text:#b9bdc6;
+--pill:#34373e;--pillInk:#f1f2f5;--mainBg:#f1f2f5;--mainInk:#1b1c20;--well:#1b1c20;--cshadow:rgba(0,0,0,.6)}
+body{background:#dfe2e8}body.black{background:#0b0c0e}
+.sheet{position:fixed;inset:0;background:var(--sheet);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);display:none;
+align-items:flex-end;justify-content:center;z-index:5;padding:calc(env(safe-area-inset-top) + 16px) 14px calc(env(safe-area-inset-bottom) + 14px)}
+.sheet.show{display:flex}
+.card{width:min(100%,460px);max-height:100%;overflow:auto;touch-action:pan-y;background:var(--card);border:1px solid var(--cardEdge);
+border-radius:30px;padding:24px 22px 20px;box-shadow:0 24px 60px var(--cshadow)}
+.card *{touch-action:pan-y}
+.card h2{margin:0 0 8px;color:var(--head);font:800 23px -apple-system,system-ui,sans-serif;letter-spacing:-.01em}
+.card h3{margin:16px 0 4px;color:var(--head);font:800 12px -apple-system,system-ui,sans-serif;letter-spacing:.1em;text-transform:uppercase;opacity:.7}
+.card p,.card li{color:var(--text);font:500 16px/1.45 -apple-system,system-ui,sans-serif;margin:8px 0}
+.card b{color:var(--head)}
+.card ol{padding-left:22px;margin:8px 0}
+.card a{color:#2b7de9;font-weight:700}
+.card .row{display:flex;gap:10px;margin-top:18px}
+.card button{flex:1;height:56px;border-radius:99px;border:none;background:var(--pill);color:var(--pillInk);
+font:700 17px -apple-system,system-ui,sans-serif;box-shadow:0 6px 18px var(--cshadow)}
+.card button.main{background:var(--mainBg);color:var(--mainInk)}
+.card button:active{transform:scale(.97)}
+.card .line{display:flex;align-items:center;gap:14px;margin:6px 0 2px}
+.card .line span{min-width:92px;text-align:right;color:var(--head);font:700 16px -apple-system,system-ui,sans-serif}
+.card input[type=range]{flex:1;height:34px;accent-color:#2b7de9;touch-action:none;margin:0}
+.card .pair{display:flex;gap:10px;margin:6px 0 0}
+.card .pair label{flex:1;display:flex;flex-direction:column;gap:6px;color:var(--text);font:600 13px -apple-system,system-ui,sans-serif}
+.card .pair input{width:100%;box-sizing:border-box;height:50px;border-radius:16px;border:none;background:var(--well);color:var(--head);
+padding:0 16px;font:700 18px -apple-system,system-ui,sans-serif;box-shadow:inset 0 2px 6px var(--cshadow)}
+.card .seg{display:flex;gap:10px;margin:6px 0 0}
+.card .seg button{height:50px}.card .seg button.on{background:#2b7de9;color:#fff}
+.card .row.one{margin-top:10px}
+#calTv{position:relative;width:100%;aspect-ratio:16/9;border-radius:18px;background:var(--well);margin:14px 0 6px;box-shadow:inset 0 2px 8px var(--cshadow)}
+#calTv:after{content:'TV';position:absolute;left:0;right:0;top:50%;margin-top:-34px;text-align:center;color:var(--text);opacity:.35;font-weight:800;font-size:13px;letter-spacing:.2em}
+#calTarget{position:absolute;width:26px;height:26px;margin:-13px 0 0 -13px;border-radius:50%;background:#2b7de9;box-shadow:0 0 0 7px rgba(43,125,233,.22);transition:left .25s,top .25s}
+#calDots{display:flex;gap:7px;justify-content:center;margin-top:12px}
+#calDots i{width:8px;height:8px;border-radius:50%;background:var(--text);opacity:.25}#calDots i.on{opacity:1;background:#2b7de9}
+#note{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 14px);transform:translateX(-50%);background:var(--card);color:var(--head);
+padding:11px 18px;border-radius:99px;font-size:14px;font-weight:700;opacity:0;transition:opacity .2s;z-index:6;max-width:88vw;text-align:center;
+pointer-events:none;box-shadow:0 10px 30px var(--cshadow)}
+</style></head><body>
+<div id="stage"><div id="remote">
+ <div id="ptop">
+  <div class="b" id="power" data-c="1"><svg class="t" viewBox="0 0 24 24"><path d="M12 3v8" stroke="#d6283a" stroke-width="2.6" stroke-linecap="round" fill="none"/><path d="M6.6 6.8a7.5 7.5 0 1 0 10.8 0" stroke="#d6283a" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg></div>
+  <div id="status" class="t"><i id="link"></i><span id="who">Porpoise</span></div>
+ </div>
+ <div id="dpad"><div class="cross"></div>
+  <div class="z" id="up" data-k="7"><i></i></div><div class="z" id="down" data-k="8"><i></i></div>
+  <div class="z" id="left" data-k="9"><i></i></div><div class="z" id="right" data-k="10"><i></i></div></div>
+ <div class="b" id="A" data-k="0"><span class="t">A</span></div>
+ <div class="b" id="B" data-k="1"><span class="t">B</span></div>
+ <div id="row"><div class="b small" data-k="4"><span class="t">&minus;</span></div>
+  <div class="b small" id="home" data-k="6"><svg class="t" viewBox="0 0 24 24"><path d="M4 11.5 12 5l8 6.5V20h-5.5v-5h-5v5H4z" fill="#2b7de9"/></svg></div>
+  <div class="b small" data-k="5"><span class="t">+</span></div></div>
+ <div id="grill"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+ <div class="b num" id="one" data-k="2"><span class="t">1</span></div>
+ <div class="b num" id="two" data-k="3"><span class="t">2</span></div>
+ <div id="leds"><i></i><i></i><i></i><i></i></div>
+ <div id="tools"><button class="chip" id="tilt" aria-label="Tilt"><svg class="t" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="8.2" y="4.5" width="7.6" height="15" rx="2" transform="rotate(18 12 12)"/><path d="M3.6 8.8a8.6 8.6 0 0 0 0 6.4M20.4 8.8a8.6 8.6 0 0 1 0 6.4"/></svg></button><button class="chip" id="touchpad" aria-label="Touch Pad"><svg class="t" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 11.2V5.6a1.6 1.6 0 0 1 3.2 0v5.2l3.7.9a2 2 0 0 1 1.5 2.3l-.6 3.4a3.2 3.2 0 0 1-3.1 2.6h-2.4a3.2 3.2 0 0 1-2.6-1.4l-2.9-4.2a1.45 1.45 0 0 1 2.2-1.8z"/></svg></button>
+  <button class="chip" id="rot" aria-label="Sideways"><svg class="t" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 12a7.5 7.5 0 0 1-13.2 4.9M4.5 12a7.5 7.5 0 0 1 13.2-4.9"/><path d="M18.2 3.6v3.8h-3.8M5.8 20.4v-3.8h3.8"/></svg></button><button class="chip" id="theme" aria-label="Color"><span class="moon"><svg class="t" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19.6 14.4A8 8 0 1 1 9.6 4.4a6.4 6.4 0 0 0 10 10z"/></svg></span><span class="sun"><svg class="t" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.6"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M5.6 18.4l1.6-1.6M16.8 7.2l1.6-1.6"/></svg></span></button>
+  <button class="chip" id="more" aria-label="Settings"><svg class="t" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10.24 2.87L13.76 2.87L14.10 5.22L15.31 5.72L17.22 4.30L19.70 6.78L18.28 8.69L18.78 9.90L21.13 10.24L21.13 13.76L18.78 14.10L18.28 15.31L19.70 17.22L17.22 19.70L15.31 18.28L14.10 18.78L13.76 21.13L10.24 21.13L9.90 18.78L8.69 18.28L6.78 19.70L4.30 17.22L5.72 15.31L5.22 14.10L2.87 13.76L2.87 10.24L5.22 9.90L5.72 8.69L4.30 6.78L6.78 4.30L8.69 5.72L9.90 5.22Z"/><circle cx="12" cy="12" r="2.9"/></svg></button><button class="chip" id="help" aria-label="Guide"><svg class="t" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.6"/><path d="M12 11.2v5.4"/><path d="M12 7.6v.1" stroke-width="2.6"/></svg></button></div>
+</div></div>
+<div id="pad"><div id="tv"><div id="dot"></div></div><button id="padback" data-t="back">Back to the Remote</button></div>
+
+<div class="sheet" id="guide"><div class="card">
+ <h2 data-t="title">Phone as Wii Remote</h2>
+ <p data-t="guide1"><b>Set Up Pointing</b> takes about 15 seconds: you aim your phone at five spots on the TV. After that, the red button re-centers the pointer.</p>
+ <p data-t="guide2">Along the bottom: pointing on or off, a touch pad, <b>sideways</b> for games that hold the Remote that way, light or dark, settings, and this guide.</p>
+ <p><span data-t="tired">Tired of the "not private" warning?</span> <a href="#" id="trustLink" data-t="trust">Trust Porpoise</a></p>
+ <div class="row"><button class="main" id="guideCal" data-t="setup">Set Up Pointing</button><button id="guideClose" data-t="notnow">Not Now</button></div>
+</div></div>
+
+<div class="sheet" id="trust"><div class="card">
+ <h2 data-t="trust">Trust Porpoise</h2>
+ <p data-t="cert">Your PS5 made its own certificate for this page. Install it once and the warning stops.</p>
+ <p><a id="crt" href="/porpoise.crt" download="Porpoise.crt" data-t="download">Download the Certificate</a></p>
+ <h3>iPhone</h3>
+ <ol><li data-t="ios1">Tap the link, then Allow.</li><li data-t="ios2">Settings, General, VPN &amp; Device Management: tap Porpoise, Install.</li>
+ <li data-t="ios3">Settings, General, About, Certificate Trust Settings: turn on Porpoise.</li></ol>
+ <h3>Android</h3>
+ <ol><li data-t="and1">Tap the link.</li><li data-t="and2">Settings, Security, Encryption &amp; credentials, Install a certificate, CA certificate: pick Porpoise.crt.</li></ol>
+ <div class="row"><button id="trustClose" data-t="done">Done</button></div>
+</div></div>
+
+<div class="sheet" id="opts"><div class="card">
+ <h2 data-t="settings">Settings</h2>
+ <div class="row one"><button class="main" id="cal" data-t="setup">Set Up Pointing</button></div>
+ <h3 data-t="sens">Sensitivity</h3>
+ <div class="line"><input type="range" id="sens" min="50" max="200" step="5" value="100"><span id="sensV">100%</span></div>
+ <h3 data-t="smooth">Smoothing</h3>
+ <div class="line"><input type="range" id="smooth" min="0" max="4" step="1" value="2"><span id="smoothV">Balanced</span></div>
+ <h3 data-t="tvhead">TV Size and Distance</h3>
+ <div class="pair"><label><span data-t="tvsize">TV Size (Inches)</span><input id="tvIn" type="number" inputmode="decimal" placeholder="55"></label>
+ <label><span id="distL" data-t="distft">Distance (Feet)</span><input id="tvFt" type="number" inputmode="decimal" placeholder="8"></label></div>
+ <div class="row"><button id="tvUse" data-t="use">Use This Size</button><button id="optsClose" data-t="done">Done</button></div>
+</div></div>
+
+<div class="sheet" id="calib"><div class="card">
+ <h2 id="calTitle" data-t="setup">Set Up Pointing</h2>
+ <p id="calText"></p>
+ <div id="calTv"><div id="calTarget"></div></div>
+ <div id="calDots"><i></i><i></i><i></i><i></i><i></i></div>
+ <div class="row"><button class="main" id="calNext" data-t="there">I'm Pointing There</button><button id="calCancel" data-t="cancel">Cancel</button></div>
+</div></div>
+<label id="hap" style="position:fixed;left:-200px;top:0;opacity:0;pointer-events:none"><input type="checkbox" switch></label>
+<div id="note"></div>
+<script>
+(function(){
+/* the phone's own language, where Porpoise has it; English otherwise */
+var EN=/*EN*/{}/*EN*/,L=/*I18N*/{}/*I18N*/,
+lc=String((navigator.languages&&navigator.languages[0])||navigator.language||'en').toLowerCase(),
+lang=lc.indexOf('zh')===0?(/tw|hk|mo|hant/.test(lc)?'zh-Hant':'zh-Hans'):lc.indexOf('pt')===0?(lc.indexOf('br')>0?'pt-BR':'pt'):
+lc.indexOf('es')===0?((lc==='es'||lc==='es-es')?'es':'es-419'):lc.slice(0,2),DT=L[lang]||{},
+/* how far away the TV is: feet in the US, meters everywhere else */
+metric=!/(^en$|-us$)/.test(lc);
+function T(k,a){var s=DT[k]||EN[k]||k;if(a)for(var n in a)s=s.split('{'+n+'}').join(a[n]);return s}
+if(L[lang]){document.documentElement.lang=lang;Array.prototype.forEach.call(document.querySelectorAll('[data-t]'),function(el){var v=DT[el.getAttribute('data-t')];if(v)el.innerHTML=v})}
+var $=function(i){return document.getElementById(i)},body=document.body,note=$('note'),ws=null,last='',want=null,timer=0,
+mask=0,sentMask=-1,player=-1,tilt=false,noteT=0,shakeUntil=0,calibrating=false,hold=0,game=0,userSide=false,side=false,lastUse=0,asked=false,askUp=false,full=false;
+/* the size: the Remote fills the screen; its parts scale with it */
+function size(){var st=$('stage').getBoundingClientRect(),land=st.width>st.height,rm=$('remote'),w=land?st.height:st.width,h=land?st.width:st.height;
+rm.style.width=w+'px';rm.style.height=h+'px';rm.style.left=((st.width-w)/2)+'px';rm.style.top=((st.height-h)/2)+'px';
+rm.style.transform=land?'rotate(-90deg)':'none';
+document.documentElement.style.setProperty('--u',Math.max(2.2,Math.min(w/88,h/214)).toFixed(2)+'px');
+/* sideways: the screen turned on its side, or Sideways chosen (a phone that doesn't turn its screen) */
+side=land||userSide;body.classList.toggle('side',side);$('rot').className=side?'chip on':'chip'}
+window.addEventListener('resize',size);window.addEventListener('orientationchange',function(){setTimeout(size,250)});
+/* no zooming: double taps and pinches do nothing */
+var lastEnd=0;document.addEventListener('touchend',function(e){var t=Date.now();if(t-lastEnd<350&&!e.target.closest('.card,.chip,#padback'))e.preventDefault();lastEnd=t},{passive:false});
+['gesturestart','gesturechange','gestureend','dblclick'].forEach(function(n){document.addEventListener(n,function(e){e.preventDefault()},{passive:false})});
+document.addEventListener('touchmove',function(e){if(!e.target.closest('.card'))e.preventDefault()},{passive:false});
+document.addEventListener('contextmenu',function(e){e.preventDefault()});
+/* an iPhone lets a page ask for motion only once a touch has ended */
+document.addEventListener('touchend',function(){if(askUp){askUp=false;asked=true;wantMotion(function(){},true)}},{passive:true});
+/* the screen stays on while the Remote is up; put away, it lets go of every button */
+function awake(){try{if(navigator.wakeLock&&!document.hidden)navigator.wakeLock.request('screen').catch(function(){})}catch(e){}}
+document.addEventListener('visibilitychange',function(){if(!document.hidden)return awake();
+Array.prototype.forEach.call(document.querySelectorAll('[data-side]'),function(el){el.removeAttribute('data-side');el.classList.remove('down')});
+mask=0;sendMask();if(want&&/ 1$/.test(want))aim(.5,.5,false)});
+function hap(){try{if(navigator.vibrate)navigator.vibrate(10);else $('hap').click()}catch(e){}}
+function say(t){note.textContent=t;note.style.opacity=1;clearTimeout(noteT);noteT=setTimeout(function(){note.style.opacity=0},2800)}
+function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}}
+/* the link */
+function lights(){var l=document.querySelectorAll('#leds i');for(var i=0;i<4;i++)l[i].className=i===player?'on':''}
+function open(){ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws');
+ws.onopen=function(){$('link').className='on';last='';sentMask=-1;sendMask();awake()};
+ws.onmessage=function(m){var d=String(m.data);if(d.charAt(0)==='i'){player=parseInt(d.slice(2),10);
+$('who').textContent=T('player',{n:player+1});lights()}
+else if(d.charAt(0)==='o'){var was=hold;hold=parseInt(d.slice(2),10)||0;
+/* a game that holds the Remote sideways turns it; one that doesn't turns it back */
+if(hold===2&&was!==2){userSide=true;size()}else if(hold===1&&game===2){userSide=false;size()}if(hold)game=hold}else if(d==='full'){full=true;say(T('full'))}
+else if(d.charAt(0)==='f'){sm=Math.max(0,Math.min(4,parseInt(d.slice(2),10)||0));showOpts()}};
+ws.onclose=function(){$('link').className='';player=-1;$('who').textContent='Porpoise';lights();setTimeout(open,full?5000:1000);full=false}}
+function ready(){return ws&&ws.readyState===1}
+function sendMask(){var m=calibrating?0:(mask|(performance.now()<shakeUntil?2048:0));if(m!==sentMask&&ready()){ws.send('b '+m);sentMask=m}}
+function flush(){timer=0;if(!want||!ready())return;if(want!==last){ws.send(want);last=want}}
+function aim(x,y,down){$('dot').style.left=(x*100)+'%';$('dot').style.top=(y*100)+'%';$('dot').className=down?'down':'';
+want='p '+Math.round(x*10000)+' '+Math.round(y*10000)+' '+(down?1:0);if(!down){flush();return}if(!timer)timer=setTimeout(flush,8)}
+/* buttons: any finger, several at once */
+/* sideways, the D-pad's arms point another way: up on the screen is up, except when the game's own
+   Remote is the upright one (then the game reads the buttons as they are) */
+var SIDE={7:9,8:10,9:8,10:7};
+function press(el,on){var k=el.getAttribute('data-k');el.classList.toggle('down',on);lastUse=performance.now();
+if(on&&!asked&&!wantMotion.on&&window.isSecureContext&&('DeviceMotionEvent' in window)){
+if(typeof DeviceMotionEvent.requestPermission==='function')askUp=true;else{asked=true;wantMotion(function(){},true)}}
+if(k!==null){var n=+k;if(on){freeze();if(el.hasAttribute('data-side'))return;n=(side&&hold!==1&&SIDE[n])?SIDE[n]:n;el.setAttribute('data-side',n)}
+else{if(!el.hasAttribute('data-side'))return;n=+el.getAttribute('data-side');el.removeAttribute('data-side')}var bit=1<<n;mask=on?(mask|bit):(mask&~bit);sendMask();if(on)hap();
+}}
+Array.prototype.forEach.call(document.querySelectorAll('[data-k],[data-c]'),function(el){
+el.addEventListener('pointerdown',function(e){e.preventDefault();try{el.setPointerCapture(e.pointerId)}catch(x){}press(el,true);
+if(el.hasAttribute('data-c')){recenter();say(T('centered'))}});
+var up=function(){press(el,false)};el.addEventListener('pointerup',up);el.addEventListener('pointercancel',up);el.addEventListener('lostpointercapture',up)});
+
+/* ---- motion: the phone's turning, against gravity, so it works however it's held ---- */
+var ios=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1),
+g=null,anchored=false,right=[1,0,0],yaw=0,pitch=0,lastT=0,calib=null,cyaw=0,cpitch=0,fx=null,fy=null;
+try{calib=JSON.parse(store('porpoise-calib3')||'null')}catch(e){calib=null}
+function norm(v){var l=Math.sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2])||1;return[v[0]/l,v[1]/l,v[2]/l]}
+function len(v){return Math.sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2])}
+function dot3(a,b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+function cross(a,b){return[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
+/* the One Euro filter: steady when still, quick when moving */
+/* each level: the filter's slowest cutoff (Hz), how fast it opens with speed, and the slack (degrees) */
+var SM=[[5,14,0],[2.6,9,.06],[1.5,6,.12],[.9,4,.2],[.55,2.6,.32]],SMN=[T('sm0'),T('sm1'),T('sm2'),T('sm3'),T('sm4')],sm=2,evs=0,
+sens=Math.max(.5,Math.min(2,parseFloat(store('porpoise-sens'))||1)),sYaw=null,sPit=null,px=0,py=0,dxh=0,dyh=0,hist=[],frz=null;
+function lp(prev,x,fc,dt){var a=1/(1+1/(2*Math.PI*fc*dt));return prev+a*(x-prev)}
+function motion(e){var t=performance.now(),r=e.rotationRate,a=e.accelerationIncludingGravity,lin=e.acceleration;
+var dt=lastT?Math.min(.05,Math.max(.001,(t-lastT)/1000)):0;lastT=t;
+evs++;
+if(lin&&lin.x!=null){var sh=Math.sqrt(lin.x*lin.x+lin.y*lin.y+lin.z*lin.z);if(sh>17){shakeUntil=t+160}sendMask()}
+if(!a||a.x==null||!r)return;
+/* every phone's browser gives the turning as alpha about x, beta about y, gamma about z */
+var w=[(r.alpha||0),(r.beta||0),(r.gamma||0)],D=.0174533,k=ios?-1:1,av=[a.x*k,a.y*k,a.z*k],am=len(av),wm=len(w);
+/* which way is up (an iPhone reports gravity the other way round from Android): carried by the turning,
+   and pulled to what the phone feels only while it isn't being swung, so a swing never tips it */
+if(!g)g=av;else if(dt){var c=cross([w[0]*D,w[1]*D,w[2]*D],g);g=[g[0]-c[0]*dt,g[1]-c[1]*dt,g[2]-c[2]*dt];
+if(Math.abs(am-9.81)<1){var kc=Math.min(1,dt/.35);g=[g[0]+kc*(av[0]-g[0]),g[1]+kc*(av[1]-g[1]),g[2]+kc*(av[2]-g[2])]}}
+var up=norm(g),f=[-up[0]*up[1],1-up[1]*up[1],-up[2]*up[1]];
+if(len(f)>.3)right=norm(cross(norm(f),up));
+yaw+=dot3(w,up)*dt;pitch+=dot3(w,right)*dt;
+/* up and down has gravity to hold on to, so it never drifts */
+if(Math.abs(am-9.81)<1.2&&wm<90){var el=Math.asin(Math.max(-1,Math.min(1,up[1])))*57.29578;
+if(!anchored){pitch=el;anchored=true}else pitch+=(el-pitch)*Math.min(1,dt/1.2)}
+/* the phone's own motion, as a Wii Remote's (x left, y back, z up; g and rad/s), while it's in use */
+if(ready()&&(tilt||side||t-lastUse<30000)){ws.send('m '+Math.round(-av[0]*101.97)+' '+Math.round(-av[1]*101.97)+' '+Math.round(av[2]*101.97)+' '+
+Math.round(-w[0]*D*1000)+' '+Math.round(-w[1]*D*1000)+' '+Math.round(w[2]*D*1000))}
+if(!tilt||!dt||calibrating)return;
+/* a little slack: the pointer stays put until the phone has turned further than the hand's tremor */
+var R=SM[sm][2];if(sYaw===null){sYaw=yaw;sPit=pitch}
+var ey=yaw-sYaw,ep=pitch-sPit,d=Math.sqrt(ey*ey+ep*ep);if(d>R){var m=d?(d-R)/d:0;sYaw+=ey*m;sPit+=ep*m}
+var sx=(calib?calib.sx:-1/36)*sens,sy=(calib?calib.sy:-1/22)*sens;
+var tx=.5+(sYaw-cyaw)*sx,ty=.5+(sPit-cpitch)*sy;
+/* pointing a little past an edge keeps the middle where it is; far past, the middle follows */
+var M=.6;if(tx<-M){cyaw=sYaw+(.5+M)/sx;tx=-M}else if(tx>1+M){cyaw=sYaw-(.5+M)/sx;tx=1+M}
+if(ty<-M){cpitch=sPit+(.5+M)/sy;ty=-M}else if(ty>1+M){cpitch=sPit-(.5+M)/sy;ty=1+M}
+/* One Euro: steady when slow, quick when moving; both directions share one speed, so paths stay straight */
+if(fx===null){fx=px=tx;fy=py=ty;dxh=dyh=0}
+dxh=lp(dxh,(tx-px)/dt,1.2,dt);dyh=lp(dyh,(ty-py)/dt,1.2,dt);px=tx;py=ty;
+var fc=SM[sm][0]+SM[sm][1]*Math.sqrt(dxh*dxh+dyh*dyh);fx=lp(fx,tx,fc,dt);fy=lp(fy,ty,fc,dt);
+/* pressing a button jolts the phone: the pointer holds where it was just before, then eases back */
+var ox=fx,oy=fy;
+if(frz){if(t<frz.u){ox=frz.x;oy=frz.y}else if(t<frz.u+130){var bl=(t-frz.u)/130;ox=frz.x+(fx-frz.x)*bl;oy=frz.y+(fy-frz.y)*bl}else frz=null}
+hist.push([t,ox,oy]);if(hist.length>16)hist.shift();
+aim(Math.max(0,Math.min(1,ox)),Math.max(0,Math.min(1,oy)),true)}
+function freeze(){if(!tilt||!hist.length)return;var t=performance.now(),h=hist[0];
+for(var i=hist.length-1;i>=0;i--)if(t-hist[i][0]>=55){h=hist[i];break}
+frz={x:h[1],y:h[2],u:t+170};aim(Math.max(0,Math.min(1,h[1])),Math.max(0,Math.min(1,h[2])),true);if(timer){clearTimeout(timer);flush()}}
+function recenter(){cyaw=sYaw=yaw;cpitch=sPit=pitch;fx=fy=null;frz=null;hist=[];if(tilt)aim(.5,.5,true)}
+function wantMotion(then,quiet){if(!window.isSecureContext||!('DeviceMotionEvent' in window)){if(!quiet)say(T('secure'));return}
+var go=function(){if(!wantMotion.on){window.addEventListener('devicemotion',motion);wantMotion.on=true}then()};
+if(typeof DeviceMotionEvent.requestPermission==='function')DeviceMotionEvent.requestPermission().then(function(s){
+if(s==='granted')go();else if(!quiet)say(T('denied1'))}).catch(function(){if(!quiet)say(T('denied2'))});else go()}
+function setTilt(on){tilt=on;lastUse=performance.now();$('tilt').className=on?'chip on':'chip';if(on){recenter()}else aim(.5,.5,false)}
+$('tilt').onclick=function(){if(tilt)return setTilt(false);wantMotion(function(){setTilt(true)})};
+
+/* ---- setting up pointing: five spots on the TV, a tap for each ---- */
+var steps=[{d:T('cal1'),x:.5,y:.5},{d:T('cal2'),x:.04,y:.5},{d:T('cal3'),x:.96,y:.5},{d:T('cal4'),x:.5,y:.07},{d:T('cal5'),x:.5,y:.93}],step=-1,cap=[];
+function calShow(){var s=steps[step];$('calText').innerHTML=s.d;$('calTarget').style.left=(s.x*100)+'%';$('calTarget').style.top=(s.y*100)+'%';
+var d=document.querySelectorAll('#calDots i');for(var i=0;i<d.length;i++)d[i].className=i<=step?'on':'';
+$('calNext').textContent=T(step===steps.length-1?'done':'there')}
+function calStep(){if(!calibrating)return;cap.push([yaw,pitch]);hap();step++;
+if(step<steps.length)return calShow();
+/* the TV's width and height, in degrees, and which way each goes */
+var C=cap[0],wy=cap[2][0]-cap[1][0],hp=cap[4][1]-cap[3][1];calEnd();
+if(Math.abs(wy)<4||Math.abs(hp)<2.5){say(T('calfail',{a:Math.abs(wy).toFixed(0),b:Math.abs(hp).toFixed(0)}));return}
+calib={sx:1/wy,sy:1/hp};store('porpoise-calib3',JSON.stringify(calib));
+/* where it points now: the bottom edge, just captured */
+cyaw=C[0];cpitch=C[1];sYaw=yaw;sPit=pitch;fx=fy=null;frz=null;tilt=true;$('tilt').className='chip on';say(T('calok'))}
+function calEnd(){calibrating=false;$('calib').classList.remove('show');sendMask()}
+$('cal').onclick=$('guideCal').onclick=function(){$('guide').classList.remove('show');$('opts').classList.remove('show');
+wantMotion(function(){calibrating=true;step=0;cap=[];$('calib').classList.add('show');calShow()})};
+$('calCancel').onclick=calEnd;$('calNext').onclick=calStep;
+/* ---- the rest ---- */
+$('help').onclick=function(){$('guide').classList.add('show')};$('guideClose').onclick=function(){$('guide').classList.remove('show')};
+$('trustLink').onclick=function(e){e.preventDefault();$('guide').classList.remove('show');$('trust').classList.add('show')};
+$('trustClose').onclick=function(){$('trust').classList.remove('show')};
+function colour(b){body.classList.toggle('black',b);document.documentElement.classList.toggle('black',b);
+document.querySelector('meta[name=theme-color]').content=b?'#0b0c0e':'#dfe2e8'}
+function showOpts(){$('sens').value=Math.round(sens*100);$('sensV').textContent=Math.round(sens*100)+'%';
+$('smooth').value=sm;$('smoothV').textContent=SMN[sm];if(calib&&calib.tv){$('tvIn').value=calib.tv;$('tvFt').value=metric?(calib.ft/3.28084).toFixed(1):calib.ft}}
+$('more').onclick=function(){showOpts();$('opts').classList.add('show')};$('optsClose').onclick=function(){$('opts').classList.remove('show')};
+$('sens').oninput=function(){sens=(+this.value)/100;store('porpoise-sens',String(sens));$('sensV').textContent=this.value+'%'};
+$('smooth').oninput=function(){sm=+this.value;$('smoothV').textContent=SMN[sm];if(ready())ws.send('f '+sm)};
+$('theme').onclick=function(){var b=!body.classList.contains('black');colour(b);store('porpoise-remote',b?'black':'white')};
+$('rot').onclick=function(){userSide=!side;size();say(T(side?'side':'upright'))};
+/* the TV's size and how far away it is: how far the phone turns to reach its edges */
+$('tvUse').onclick=function(){var tv=parseFloat(String($('tvIn').value).replace(',','.')),ft=parseFloat(String($('tvFt').value).replace(',','.'))*(metric?3.28084:1);
+if(!(tv>=10&&tv<=300)||!(ft>=1&&ft<=60)){say(T(metric?'enterm':'enterft'));return}
+var w=2*Math.atan(tv*.8716/2/(ft*12))*57.29578,h=2*Math.atan(tv*.4903/2/(ft*12))*57.29578;
+calib={sx:-1/w,sy:-1/h,tv:tv,ft:Math.round(ft*10)/10};store('porpoise-calib3',JSON.stringify(calib));$('opts').classList.remove('show');
+wantMotion(function(){setTilt(true);say(T('tvset'))})};
+if(metric){$('distL').innerHTML=T('distm');$('tvFt').placeholder='2.5'}
+if(store('porpoise-remote')==='black')colour(true);
+$('touchpad').onclick=function(){setTilt(false);body.classList.add('touch')};$('padback').onclick=function(){body.classList.remove('touch')};
+var held=false,tv=$('tv');
+function put(e,down){var r=tv.getBoundingClientRect();aim(Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),Math.max(0,Math.min(1,(e.clientY-r.top)/r.height)),down)}
+tv.addEventListener('pointerdown',function(e){held=true;put(e,true);e.preventDefault()});
+document.addEventListener('pointermove',function(e){if(held)put(e,true)});
+function lift(e){if(!held)return;held=false;put(e,false)}
+document.addEventListener('pointerup',lift);document.addEventListener('pointercancel',lift);
+if(!window.isSecureContext){$('tilt').style.display='none';$('cal').style.display='none'}
+var mq=window.matchMedia&&window.matchMedia('(orientation:landscape)');if(mq&&mq.addEventListener)mq.addEventListener('change',function(){setTimeout(size,60)});
+setInterval(function(){if(ready()&&wantMotion.on)ws.send('s '+evs);evs=0},1000);
+size();open();
+if(!store('porpoise-guide')){store('porpoise-guide','1');$('guide').classList.add('show')}
+})();
+</script></body></html>

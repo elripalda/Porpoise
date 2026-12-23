@@ -1,5 +1,225 @@
 # Changelog
 
+## 5.1
+
+Everything from the 5.0.1 and 5.1 test builds. The Dolphin core is the
+same version as 5.0's, built with more of the compiler's optimization.
+
+**Controllers**
+- **Your phone as a Wii Remote.** Scan the code on the TV with a phone on the
+  same Wi-Fi and it becomes a Wii Remote that fills its screen: A, B, the
+  D-pad, 1, 2, -, + and HOME, pointing by tilting the phone or with a finger,
+  and the phone's own motion goes to the game, so tilting steers and a swing
+  is a swing. Turned on its side it plays games that hold the Remote that way.
+  Up to four phones, iPhone and Android, in its own language. The guide is in
+  [docs/phone-remote.md](docs/phone-remote.md).
+- **Switch controllers**: the Switch Pro Controller by USB cable, the 8BitDo
+  USB Wireless Adapter 2 set to Switch, and the Switch 2's Pro Controller and
+  Joy-Con 2 (one held sideways, or a pair) by cable or over a USB Bluetooth
+  adapter. Each plays as a GameCube controller beside the DualSense.
+- **Add a Controller** (Settings > Controls): every way to play on one
+  screen, what's connected right now, and the three steps for each.
+- **Real Wii Remotes, step by step**: the Wii Remote page shows what Porpoise
+  sees at each step (the DolphinBar and its mode, the four Remotes with their
+  attachment and battery, the Remote's camera and the sensor bar's two dots),
+  and Wii Remote in the Controller Hub turns real Remotes on (#51).
+- **Phone** in the Controller Hub: connect, set up pointing, and how steady
+  the pointer is.
+- A USB Bluetooth adapter another app is using (OmniPad, Ghostcontrol) is left
+  to it (#49). A Mayflash GameCube adapter on PC mode says to switch it to
+  Wii U mode.
+- **Fixes from the 5.1 Beta 1 review**: a Switch Pro Controller no longer
+  opens the in-game menu by itself; a Joy-Con 2 on its side has its buttons
+  where they belong; Phone in the Controller Hub is reached with the D-pad,
+  and Wii Remote there is chosen with Cross; Connect Your Phone stays open for
+  a second phone; a phone that goes to sleep lets go of its buttons; the
+  phone's page opens at once, answers only to Porpoise's own page, and makes
+  its certificate again when the PS5's address changes.
+
+**In a game**
+- **A new in-game menu**: a wide panel with the game's actions beside three
+  large save states, or a dock of buttons along the bottom (Settings >
+  Interface > In-Game Menu). The menu as it was is there as Compact.
+- **FPS Counter**: Off, On, or Advanced, which adds the frame time, a chart of
+  the last frames, the lowest rate, the internal resolution, the output and
+  frame generation. Drawn in each theme's own look.
+- The first RetroAchievements popup of a session looks like the rest (#55).
+- A Wii game that hung on every start after its first starts again (#50).
+- **Start Over** shows its warning before the second press, and pausing
+  the second game of a session no longer closes Porpoise.
+
+**Everything else**
+- **What's New in 5.1**, once, at the first start, as a grid with an icon for
+  each addition. Every pop-up has the new card: solid, rounded, pill buttons,
+  in each theme's own colors.
+- **Enhancements** is its own tab in Settings and in game settings: the
+  picture options first, then Riptide Boost and the CPU clock. A game's
+  settings run This Game, Video and Graphics, Enhancements, then the rest. Video, Graphics
+  and Textures share **Video and Graphics**.
+- **FPS Counter Position**: any corner, or the top or bottom center. The
+  counter sits on a darker backing.
+- The closing screen shows the current Porpoise logo, with larger text.
+- **Game Cases: Realistic** (the default; Classic stays as a setting). Each
+  case is a solid drawn by the shader: a molded shell with rounded corners,
+  the seam, hinge creases and thumb notch, the insert under clear film, and
+  fixed lights, so the shine moves only as the case turns. Below 4K each
+  pixel takes two rays, for smooth edges. In the flow, the right stick turns
+  the chosen case a little and lifts or lowers it. The spines in the
+  Spines view stay as they were.
+- **After a crash**, the next start offers to save a report right away. Nothing
+  is sent anywhere. Reports include the controllers' log.
+- **A quicker start**: the boot animation plays in 4.5 seconds, and the menus
+  open a touch faster. Highlights move from row to row instead of jumping.
+- **A cleaner look**: buttons in Porpoise's teal and solid dialogs.
+- **Frame pacing idles** the processor in its last moment of waiting, and
+  logging in Wii games is lighter.
+- Every new screen in all 16 languages.
+
+## 5.0
+
+Everything from the three 5.0 test builds, plus What's New, every language
+complete, and Dynamic Resolution that remembers each game.
+
+**Controllers**
+- **Real Wii Remotes** through a Mayflash DolphinBar (mode 4): up to four,
+  with their Nunchuk, Classic Controller, MotionPlus, pointer, motion, rumble
+  and speaker, and a Controllers & Accessories page with live tests (from
+  CroCop86's fork).
+- **GameCube controllers**: Nintendo's GameCube adapter (or a Mayflash in Wii U
+  mode) for four real controllers with rumble (#41), and the Switch 2's
+  GameCube controller by USB or Bluetooth (CroCop86).
+- **Up to four PlayStation Moves straight from the PS5**, each with its own ball
+  color; Move Management still works as a fallback.
+- **Trigger Press Point** for L2 / R2 (#45), and Classic Controller L and R
+  follow the controls that play them (#42).
+
+**Picture and speed**
+- **SMAA** (High or Ultra), on the game's picture before the screen filters
+  and frame generation.
+- **Lossless Scaling frame generation** (ported from swordpdf's PS5SX2), from
+  your own Lossless.dll, now imported straight from a USB drive. Porpoise's
+  own frame generation stays the default, with a Quality setting (Auto, Best,
+  Fast).
+- **Dynamic Resolution**: while the graphics hold a game below full speed, the
+  internal resolution steps down a notch and back up once there's room. Each
+  game starts where it settled last time.
+- **Shared shader lists**: each game's list downloads with the covers and is
+  added to yours at its start, so games stutter less the first time. Share
+  Shader Lists copies yours to a USB drive to send in.
+- **PS5 Pro found on its own**: Auto Boost uses a game's Pro picks, and frame
+  generation stays on Best.
+- **Auto Boost picks** for Punch-Out!! and WWE Day of Reckoning 2: 720p with
+  Dynamic Resolution (1080p on a Pro).
+- **VRR is found more reliably.**
+
+**Everything else**
+- **What's New in 5.0**, once, at the first start.
+- **Compatibility list**: how a game runs on PS5, at the top of its Auto Boost
+  (data/compat.ini, downloaded daily; docs/compatibility.md is made from it),
+  and **Report This Game** to open a GitHub issue with the details filled in.
+- **5.1 surround sound** (Dolby Pro Logic II) (#43, DaniTG).
+- **Swedish** (#34, yeager), and **every language complete**: all 16 have every
+  text, including the 4.x ones some were missing.
+- **Fixes**: covers download again when the console's own web access fails
+  (#44); no crash loop after an update, since a shader cache that stops games
+  twice is set aside (#33); large zeroed allocations really are zeroed (#40); a
+  NAND import never writes over a save it couldn't set aside (#39); moving the
+  data folder stops, and keeps the original, when a file can't be read (#38).
+
+## 5.0 Beta 3 — test build
+
+- **Dynamic Resolution** (Settings > Video, and the in-game menu): while the
+  graphics hold a game below full speed, the internal resolution steps down a
+  notch, and back up once there's room. A game slowed by its own work, not
+  the graphics, is left alone.
+- **Shared shader lists**: each game's list of shaders is downloaded with the
+  covers and added to the game's own at its start, so games stutter less the
+  first time. Share Shader Lists (Settings > About) copies yours to a USB
+  drive to send in.
+- **Compatibility list**: how a game runs on PS5 shows at the top of its Auto
+  Boost, from data/compat.ini (downloaded daily); docs/compatibility.md is
+  made from the same file.
+- **Import Lossless.dll from USB** (Settings > Video, with Lossless Scaling
+  frame generation picked): no more FTP to /data/porpoise/lossless.
+- **GameCube controller adapter** (Nintendo's, or a Mayflash in Wii U mode):
+  four real GameCube controllers on players 1 to 4, with rumble (#41).
+- **Surround sound**: Dolby Pro Logic II 5.1 (Settings > Audio) (#43, from
+  DaniTG).
+- **Swedish** (#34, from yeager).
+- **Covers download again** when the console's own web access fails: the
+  cover site is reached by its address directly (#44).
+- **No more crash loop after an update**: if games stop twice before their
+  first picture, the shared shader cache is set aside and you're told (#33).
+
+## 5.0 Beta 2 — test build
+
+- **SMAA**, the real thing (Settings > Video, and the in-game menu): Jorge
+  Jimenez's three-pass SMAA, in High or Ultra, on the game's picture before
+  the screen filters and frame generation.
+- **Lossless Scaling frame generation** (Frame Generation Method), ported
+  from swordpdf's PS5SX2 (by way of Eden). It reads the shaders from your own
+  Lossless.dll, copied to /data/porpoise/lossless; nothing of Lossless Scaling
+  ships with Porpoise. Porpoise's own frame generation stays the default.
+- **Up to four PlayStation Moves straight from the PS5**: players 2 to 4's
+  Moves are read the way player 1's is, no Move Management needed (it still
+  works as a fallback). Each player's ball gets its own color.
+- **PS5 Pro found on its own** (Settings > Video > Console: Auto). On a Pro,
+  Auto Boost uses the Pro picks and Frame Generation Quality's Auto stays on
+  Best at 4K.
+- **Frame Generation Quality now works outside developer mode** (in Beta 1 it
+  was only applied with developer mode on).
+- **Stability**: large zeroed allocations really are zeroed (#40); a NAND
+  import never writes over a save it couldn't set aside (#39); moving the data
+  folder stops, and keeps the original, when a file can't be read (#38).
+
+## 5.0 Beta 1 — test build
+
+- **Real Wii Remotes** through a Mayflash DolphinBar, and a Controllers &
+  Accessories page (from CroCop86's fork).
+- **The Switch 2's GameCube controller**, by USB and by Bluetooth (CroCop86).
+- **Frame Generation Quality** (Auto, Best, Fast): Fast runs the optical flow
+  at half resolution, much cheaper at 4K; Auto picks it above 1440p. A cheaper
+  reset after a scene cut. Both from swordpdf's PS5SX2.
+- **VRR is found more reliably**: the measurement retries, and trusts the
+  120 Hz mode Porpoise opened when the TV's timing is uneven.
+- **Trigger Press Point** for L2 / R2 (#45): how far they go down before they
+  count as a press. Per game.
+- **Classic Controller L and R** follow the controls that play them (#42).
+- **Console: PS5 Pro** (Settings > Video): Auto Boost uses a game's PS5 Pro
+  picks where it has them.
+- **Report This Game** in each game's settings: pick what's wrong, scan the
+  code to open a GitHub issue with the game, problem and version filled in;
+  Cross saves the logs to attach.
+- **Two stacked screen filters**: Smooth Edges + Sharpen, and FSR 1 + Smooth
+  Edges.
+
+## 4.5 — 2026-11-03
+
+The new Porpoise look (Light, Dark, OLED) with the side menu and the island;
+PlayStation Move as the Wii Remote (both models) with PS3 Eye drift
+correction; the Controller Hub, with a page for each of up to four players;
+the Navigation controller and players 2 to 4's Moves through REXCRAFT88's
+Move Management; Triforce arcade games (beta); Settings > Video > Refresh
+Rate (Fixed 120 Hz or VRR), frame generation under VRR, the menus at 120 Hz;
+every menu translated. See docs/release-notes-4.5.md.
+
+## 4.5 Beta 4 — 2026-11-01
+
+A beta: up to four players in Wii games. The Controller Hub has a page for
+each player (tap L1 / R1): what they hold (DualSense, PlayStation Move, Move +
+Navigation, Move + DualSense) and what their DualSense plays as. Players 2 to
+4's Moves, and the Navigation controller, connect through REXCRAFT88's Move
+Management. Saved for every Wii game.
+
+## 4.5 Beta 1 — 2026-10-26
+
+A beta: the new Porpoise look (Light, Dark, OLED) with the side menu
+(Triangle) and the island (swipe down on the touch pad); PlayStation Move as
+the Wii Remote with PS3 Eye drift correction; the Controller Hub; the
+Navigation controller as the Nunchuk through REXCRAFT88's Move Studio (alpha);
+Punch-Out!! at full speed and other speed work. See
+docs/release-notes-4.5-beta.1.md.
+
 ## 4.0 — 2026-10-21
 
 **New**

@@ -26,8 +26,12 @@ struct Request
     /* Asked for by the player: these games' art downloaded again, in place
      * of what is there (Download covers again). */
     std::vector<std::string> again;
+    /* 5.0: shared shader lists (porpoise_shaderlists.hpp): the folder they're
+     * kept in, "" = skip. Checked once a day with the feed. */
+    std::string shader_dir;
 };
 /* Where they come from. */
+constexpr const char *kCompatUrl = "https://raw.githubusercontent.com/elripalda/Porpoise-Dolphin-Emulator-for-PS5/Main/data/compat.ini";
 constexpr const char *kFeedUrl = "https://raw.githubusercontent.com/elripalda/Porpoise-Dolphin-Emulator-for-PS5/Main/data/recommended.ini";
 constexpr const char *kReleaseUrl = "https://api.github.com/repos/elripalda/Porpoise-Dolphin-Emulator-for-PS5/releases?per_page=30";
 /* Starts a worker for whatever of that is missing: covers first, then the

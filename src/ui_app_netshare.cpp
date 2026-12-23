@@ -826,10 +826,10 @@ void App::draw_share()
     SharePanel &p = share_;
     Gfx &g = *g_;
     const bool still = settings_ && settings_->reduced_motion;
-    p.anim = still ? 1.0f : std::min(1.0f, p.anim + 1.0f / 10.0f);
+    p.anim = still ? 1.0f : std::min(1.0f, p.anim + float(ui_dt_) * 6.0f); /* (open in 1/6 s, at 60 or 120 Hz) */
     const float t = ease_out(p.anim);
     const bool nfs = is_nfs(p.share);
-    p.slide = still ? (nfs ? 1.0f : 0.0f) : smooth(p.slide, nfs ? 1.0f : 0.0f, 1.0 / 60.0, 16.0f);
+    p.slide = still ? (nfs ? 1.0f : 0.0f) : smooth(p.slide, nfs ? 1.0f : 0.0f, ui_dt_, 16.0f);
     bool busy = false, finding = false, scanning = false;
     if (p.job)
     {
@@ -1021,6 +1021,11 @@ void App::draw_share()
                 const bool danger = b == ButtonRemove;
                 const bool dim = busy && (b == ButtonTest || !finding); /* waiting for the test or search */
                 const float bx = x + pad + float(b) * (bw + gap), bh = 62, by = ly + 44;
+                if (on && !danger)
+                {
+                    teal_button(bx, by - bh * 0.5f, bw, bh, fit(g, Font::Bold, ts(28), title_case(tr(kButtons[b])), bw - 20));
+                    continue;
+                }
                 g.panel(bx, by - bh * 0.5f, bw, bh,
                         on ? (danger ? rgba(0xB0305A, 0.92f) : rgba(0x1F63F0, 0.92f))
                            : rgba(0x07102E, dim ? 0.3f : 0.5f),

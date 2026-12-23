@@ -10,6 +10,7 @@
  * the text goes out as a plain notification. */
 #pragma once
 
+#include <functional>
 #include <string>
 
 namespace porpoise::notify
@@ -27,6 +28,10 @@ enum class Sound
  * trophy notification settings, as a real trophy does. */
 void rich(const std::string &message, const std::string &sub, const std::string &icon, Sound sound,
           bool trophy = false);
+/* The same, but when rich toasts turn out not to work, `fallback` runs instead
+ * of the plain notification (RetroAchievements draws its own popup then). */
+void rich_or(const std::string &message, const std::string &sub, const std::string &icon, Sound sound, bool trophy,
+             std::function<void()> fallback);
 /* Text only. */
 void plain(const std::string &text);
 /* Toasts queued from now on wait `seconds` first (a game starting: the

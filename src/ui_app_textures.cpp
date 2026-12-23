@@ -179,6 +179,8 @@ const Game *App::game_for_pack(const std::string &folder) const
 
 void App::add_texture_rows(bool per_game)
 {
+    if (per_game && !game_for_)
+        return; /* (a game's rows without a game: the in-game menu gathering help; no packs counted for it) */
     refresh_texture_packs();
     auto count_text = [&](const TexturePack &p) {
         if (!p.counted)

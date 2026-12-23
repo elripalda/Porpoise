@@ -10,16 +10,12 @@
 </p>
 
 <p align="center">
-  <a href="https://recompstore.com/game/PPSA99764"><img alt="Get it on RecompStore" src="https://recompstore.com/assets/press/badge-dark.svg" height="56"></a>
-</p>
-
-<p align="center">
   <b>Porpoise</b> is a GameCube and Wii emulator for jailbroken PS5, built on
   <a href="https://dolphin-emu.org">Dolphin</a>, with its own launcher for the TV and the DualSense.
 </p>
 
 <p align="center">
-  <a href="https://github.com/elripalda/Porpoise-Dolphin-Emulator-for-PS5/releases/latest"><b>Download Porpoise 4.0</b></a> ·
+  <a href="https://github.com/elripalda/Porpoise-Dolphin-Emulator-for-PS5/releases/latest"><b>Download Porpoise 5.1</b></a> ·
   <a href="#install">Install</a> ·
   <a href="#controls">Controls</a> ·
   <a href="BUILDING.md">Build from source</a> ·
@@ -39,18 +35,17 @@ graphics go through Vulkan on Mesa's RADV driver.
 It plays your own GameCube and Wii disc backups. It doesn't include any games,
 BIOS or firmware files.
 
-### New in 4.0
-- **Frame Generation (beta):** a 30 fps game shown at 60, or a 60 fps game at
-  120 with the PS5 at 120 Hz. **Steady 30 FPS** for games that swing between
-  30 and 60.
-- **Simpler Settings** with **Show All Settings** for everything, and **Auto
-  Boost**: a game's best PS5 settings in one press.
-- A calmer **Porpoise** theme, and **Star Cube** redone after the GameCube's
-  menu.
-- **Change Disc** in the in-game menu, **Player 1's Port**, and the **Smooth
-  Edges (FXAA)** filter.
-- Smoother quick saves, games with big shader caches that start again, and a
-  long list of fixes. The full list is in the [changelog](CHANGELOG.md).
+### New in 5.1
+- **Your phone as a Wii Remote:** scan a code and the phone is a Wii Remote
+  that points, tilts and swings, up to four at once. See
+  [the guide](docs/phone-remote.md).
+- **Switch controllers:** the Switch Pro Controller, the Switch 2's Pro
+  Controller and Joy-Con 2, and the 8BitDo USB adapter.
+- **Add a Controller:** every way to play on one screen, each with its steps,
+  and a setup for real Wii Remotes that shows what Porpoise sees.
+- **A new in-game menu:** a wide panel with large save states, or a dock.
+- **FPS Counter** with an Advanced view, a quicker start, and smoother menus.
+  The full list is in the [changelog](CHANGELOG.md).
 
 ## Features
 
@@ -189,13 +184,26 @@ BIOS or firmware files.
   bottom of L2 and R2, as the GameCube's L and R do. Off, Light, Firm (the
   default) or Extra Firm.
 
+- **Nintendo controllers:** the GameCube adapter, the Switch 2's GameCube
+  controller, the Switch Pro Controller by USB, the Switch 2's Pro Controller
+  and Joy-Con 2 (by cable, or over a USB Bluetooth adapter), and the 8BitDo USB
+  Wireless Adapter 2 set to Switch. Each plays as a GameCube controller beside
+  the DualSense.
+- **Add a Controller** (Settings → Controls) lists every way to play, what's
+  connected now, and the steps for each. **Controller Test & Diagnostics**
+  shows each one live.
+
 ### Settings
 Settings are split into sections. At first they show only what most players
 need; **Show All Settings**, the first row, brings back every option.
+Since 5.1 the tabs along the top group them: **Video and Graphics** holds
+Video, Graphics and textures; **Enhancements** holds Riptide Boost, the CPU
+clock and the picture enhancements; **Console and Online** holds the rest of
+System.
 
 | Section | What's inside |
 |---|---|
-| **Video** | **Output resolution** (*Match the PS5* by default, or 1080p, 1440p, 4K), **Frame Generation** (beta) and **Steady 30 FPS**, **Widescreen** (see [Widescreen](#widescreen)), aspect ratio, **border**, FPS overlay, V-Sync |
+| **Video** | **Output resolution** (*Match the PS5* by default, or 1080p, 1440p, 4K), **Refresh Rate** (Fixed 120 Hz or VRR), **Frame Generation** (beta) and **Steady 30 FPS**, **Widescreen** (see [Widescreen](#widescreen)), aspect ratio, **border**, **FPS Counter** and its position, V-Sync |
 | **Enhancements** | Internal resolution (1080p by default), anti-aliasing (MSAA/SSAA), anisotropic filtering, the **screen filter** and its strength, **Extra Bloom**; under **Advanced Options**, saturation, contrast and warmth, texture filtering, output resampling, per-pixel lighting, disable fog, custom texture packs and, per game, **graphics mods** (see [Graphics mods](#graphics-mods)) |
 | **Graphics** | Shader compilation (asynchronous ubershaders by default), build shaders before starting, threaded GPU recording (beta), texture cache accuracy, crop overscan, skip duplicate frames, quick resume (beta), fast save states |
 | **Audio** | Game volume and mute; **menu music** and **menu sounds**, each with its own switch and volume, and the **sound set** (Crisp, Soft or Porpoise's original); the **sound preset**, **audio buffer** and **fill audio gaps** (see [Sound](#sound)); and, in beta, **accurate audio**, the **Wii Remote speaker** (TV or controller) and the **microphone** |
@@ -247,8 +255,13 @@ need; **Show All Settings**, the first row, brings back every option.
 
 ### In-game menu
 Press **Options + touch pad** together while playing. The game pauses and the
-menu opens, with six tabs (**L1 / R1**), plus **Achievements** when the
-game has a RetroAchievements set:
+menu opens. It comes in three looks (**Settings → Interface → In-Game Menu**):
+the **Wide Panel** (the default), with the game's actions beside three large
+save states and each setting explained beside it; the **Dock**, a row of
+buttons along the bottom; and **Compact**, the menu as it was before 5.1.
+
+It has six tabs (**L1 / R1**), plus **Achievements** when the game has a
+RetroAchievements set:
 
 - **Game:** Resume, **Save state…** and **Load state…** (three slots, with
   pictures: pick a slot with left and right; saving over a used slot asks for a
@@ -256,7 +269,10 @@ game has a RetroAchievements set:
   Screenshot**, **Fast forward** (2x or 4x), **Change Disc** (a game's other
   disc, or an expansion's), Start Over, Quit to library and Close Porpoise.
 - **Video:** resolution, Frame Generation and Steady 30 FPS, widescreen, aspect ratio, anti-aliasing, anisotropic
-  filtering, screen filter and strength, border, FPS counter.
+  filtering, screen filter and strength, border. The **FPS Counter** (on the
+  Game tab) is Off, On, or Advanced: the frame time, a chart of the last
+  frames, the lowest rate, the internal resolution, the output and frame
+  generation.
 - **Graphics:** shader compilation, texture cache, texture filtering, output
   resampling, per-pixel lighting, fog, overscan, duplicate frames, the game's
   **graphics mods** when it has any, and **Save as a setup / Use a setup**.
@@ -312,18 +328,18 @@ Settings → Audio, for every game or one (and the in-game menu's **Audio** tab)
   (Mario Party 6 and 7: hold **R3** to talk) and the Wii Speak.
 
 ### Languages
-- **Sixteen languages**, each with its flag in the language list (Chinese
+- **Seventeen languages**, each with its flag in the language list (Chinese
   with its script's character instead): English,
   Español (España), **Español (Latinoamérica)**, Français, **Deutsch**,
   Italiano, **Nederlands**, **Polski**, Português (Portugal), **Português
-  (Brasil)**, **Türkçe**, **Русский**, **日本語**, **한국어**, **简体中文** and
+  (Brasil)**, **Svenska**, **Türkçe**, **Русский**, **日本語**, **한국어**, **简体中文** and
   **繁體中文**. Porpoise follows your PS5's system
   language, and **Settings → Interface → Language** overrides it.
 - Game descriptions from GameTDB come in Spanish, French, Portuguese, Italian,
   German and Dutch too, where GameTDB has them (English otherwise).
 - The translations are first drafts, and fixes are welcome. To fix a line
   without waiting for an update, create `/data/porpoise/lang/<code>.txt` —
-  `es`, `es-419`, `fr`, `pt`, `pt-BR`, `it`, `de`, `nl`, `pl`, `ru`, `tr`,
+  `es`, `es-419`, `fr`, `pt`, `pt-BR`, `it`, `de`, `nl`, `pl`, `ru`, `sv`, `tr`,
   `ja`, `ko`, `zh-Hans` or `zh-Hant` —
   with lines such as `Quit to library = Volver a la biblioteca`. In the source,
   translations live in [`i18n/`](i18n).
@@ -338,6 +354,16 @@ Settings → Audio, for every game or one (and the in-game menu's **Audio** tab)
 - Dolphin's x86-64 JIT with fastmem, and Vulkan through RADV.
 - Some games are slow on PS5 because of Dolphin's own per-game fixes; see
   **Auto Boost** in a game's settings and the speed line in `core.log`.
+
+### Your phone as a Wii Remote
+- **Settings → Controls → Add a Controller → Phone** shows a code. Scan it with
+  a phone on the same Wi-Fi and its screen becomes a Wii Remote: every button,
+  pointing by tilting the phone or with a finger, and the phone's own motion
+  for swings and steering.
+- **Set Up Pointing** on the phone matches it to your TV in five taps. Turn the
+  phone on its side for games that hold the Remote sideways.
+- Up to four phones, iPhone and Android, nothing to install. The full guide is
+  in [docs/phone-remote.md](docs/phone-remote.md).
 
 ## Requirements
 
@@ -360,6 +386,12 @@ still runs games from its own folder (`/app0/porpoise/games`).
 | Lapy | Closes Porpoise as it frees it | Since 2.7 Porpoise notices and starts in the sandbox the next time. Turn on **Settings → Games → Stay in the sandbox** to always start that way. |
 
 Tried another one? Tell us how it went on the Discord.
+
+**Firmware 14.00 to 14.23:** new jailbreaks for these came out in December
+2026. Nothing in Porpoise is tied to a firmware version, so it should run
+wherever your jailbreak can start homebrew, but it hasn't been confirmed there
+yet. If you try it, tell us how it went on the Discord, with your firmware and
+jailbreak.
 - **Your own games**, as backups you made from discs you own. Porpoise
   includes no games and no system files of any kind.
 - Optional: an internet connection on the console, for box art and game info.
@@ -434,6 +466,16 @@ own console.
   icon. A `.dol` or `.elf` without a `meta.xml` beside it isn't listed.
 - **A game shows as GameCube but is a Wii game** (or the other way round)?
   Open its settings: **Controls → Console** sets it to GameCube or Wii.
+
+### Triforce arcade games (beta)
+The Triforce is the GameCube-based arcade board from Sega, Namco and Nintendo.
+Put the arcade games you dumped yourself in any games folder (`.gcm`, `.iso`,
+`.bin` or `.rvz`); they show in the library marked *Triforce* and start like any
+game. On the controller: **touch pad** inserts a coin, **L1** opens the test
+menu, **L3 + R3** is the service button. The test menu needs the board's own
+firmware, `segaboot.gcm`, from your own board, in `/data/porpoise/bios/`
+(Settings → About shows whether it's there). Arcade support comes from Dolphin
+and is still young: some games don't run yet.
 
 ### Your own BIOS and Wii Menu (beta)
 - **GameCube boot animation:** copy the BIOS (`IPL.bin`) you dumped from your
@@ -594,7 +636,8 @@ becomes the next player, up to four, and can join in the middle of a game.
 | `/data/porpoise/saves/User/Wii/backups/` | Wii saves you backed up from Memory Cards |
 | `/data/porpoise/latest-release.json` | What GitHub last said about the newest release |
 | `/data/porpoise/lang/` | Your own translation fixes (optional) |
-| `/data/porpoise/bios/` | Your own GameCube BIOS, under any name (optional) |
+| `/data/porpoise/bios/` | Your own GameCube BIOS, under any name, and the Triforce's `segaboot.gcm` (optional) |
+| `/data/porpoise/saves/User/Triforce/` | The arcade board's settings and each arcade game's backup data |
 | `/data/porpoise/screenshots/` | Your screenshots, a folder for each game |
 | `/data/porpoise/cheats/` | Your own cheat codes, one `<game ID>.ini` per game (optional) |
 | `/data/porpoise/retroachievements.ini` | Your RetroAchievements sign-in token (not your password) |
@@ -730,7 +773,8 @@ It stands on the work of many people. The full list, with licenses, is in
   **[VT323](https://github.com/google/fonts/tree/main/ofl/vt323)**,
   **[Doto](https://github.com/oliverlalan/Doto)**,
   **[Exo 2](https://github.com/googlefonts/Exo-2.0)**,
-  **[Lora](https://github.com/cyrealtype/Lora-Cyrillic)** (as Porpoise Serif) and
+  **[Lora](https://github.com/cyrealtype/Lora-Cyrillic)** (as Porpoise Serif),
+  **[Manrope](https://github.com/googlefonts/manrope)** and
   **[M PLUS 1](https://github.com/coz-m/MPLUS_FONTS)** (SIL OFL), and **[stb](https://github.com/nothings/stb)** by Sean Barrett.
 - **Warped Polygon**, for the GameCube widescreen code collection Porpoise's
   widescreen uses.

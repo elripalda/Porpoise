@@ -6,7 +6,11 @@
  * Settings and the folder browser are in ui_app_settings.cpp; the look they
  * share is in ui_app_common.hpp. */
 #include "porpoise_states.hpp"
+#include "porpoise_debuglog.hpp"
 #include "ui_widescreen.hpp"
+#include "porpoise_dolphinbar.hpp"
+#include "porpoise_ns2gc.hpp"
+#include "porpoise_usbhid.hpp"
 #include "ui_app.hpp"
 
 #include <pthread.h>
@@ -21,6 +25,8 @@
 #include <unistd.h>
 
 #include "porpoise_pad.hpp"
+#include "porpoise_phonepad.hpp"
+#include "porpoise_move.hpp"
 #include "ui_app_common.hpp"
 #include "ui_i18n.hpp"
 
@@ -57,6 +63,7 @@ void App::forget_textures()
     sysmenu_game_.cover_tried = sysmenu_game_.disc_tried = sysmenu_game_.back_tried = sysmenu_game_.spine_tried = false;
     for (Game &g : lib_->games())
     {
+        g.cover_old = g.disc_old = g.back_old = g.spine_old = nullptr;
         g.cover = nullptr;
         g.cover_tried = false;
         g.disc = nullptr;
@@ -77,8 +84,18 @@ void App::forget_textures()
     hands_[0] = hands_[1] = nullptr;
     hand_tried_ = false;
     forget_banners();
-    logo_ = nullptr;
-    logo_tried_ = false;
+    closing_ = nullptr;
+    closing_tried_ = false;
+    closing_shine_ = nullptr;
+    closing_shine_tried_ = false;
+    wordmark_ = wordmark_mark_ = nullptr;
+    eye_tex_ = nullptr;
+    eye_seq_ = 0;
+    wordmark_tried_ = false;
+    gl_wii_ = gl_gc_ = nullptr;
+    gl_icons_tried_ = false;
+    gl_ctl_ = gl_dolphin_ = nullptr;
+    gl_ctl_tried_ = false;
     pad_art_ = nullptr;
     pad_art_tried_ = false;
     lines_art_ = nullptr;
@@ -91,6 +108,26 @@ void App::forget_textures()
     flags_tried_ = false;
     for (Texture *&t : menu_slot_tex_)
         t = nullptr;
+    /* (Oct 24: the Controller Hub's diagrams were kept from the menus' device
+     * and drawn over a game on Dolphin's: the hub crashed there.) */
+    for (Texture *&t : dia_tex_)
+        t = nullptr;
+    isl_sc_tex_ = nullptr;
+    isl_sc_tried_ = false;
+    dia_tried_ = false;
+    boot_glow_ = boot_big_ = nullptr;
+    for (Texture *&t : boot_trace_)
+        t = nullptr;
+    forget_boot_textures();
+    /* 5.1: the in-game menu's icons, and a code drawn (the phone's, a game's report): loaded again
+     * on the device that draws next, not drawn from the one that's gone. */
+    for (Texture *&t : ig_icon_)
+        t = nullptr;
+    for (bool &tried : ig_icon_tried_)
+        tried = false;
+    report_qr_ = nullptr;
+    report_url_.clear();
+    dialog_.picture = nullptr;
 }
 
 void App::free_card_textures()
@@ -108,9 +145,10 @@ void App::free_card_textures()
 }
 
 /* A game's picture, decoded off the render thread: nullptr while it decodes
- * (picture_loading() says so) or when there is none. */
-Texture *App::picture(Texture *&tex, bool &tried, std::string &wait, std::string (Library::*where)(const Game &) const,
-                      const Game &g)
+ * (picture_loading() says so) or when there is none. One being replaced
+ * (old) is drawn until its new one is ready. */
+Texture *App::picture(Texture *&tex, Texture *&old, bool &tried, std::string &wait,
+                      std::string (Library::*where)(const Game &) const, const Game &g)
 {
     if (tex)
         return tex;
@@ -119,21 +157,27 @@ Texture *App::picture(Texture *&tex, bool &tried, std::string &wait, std::string
         tried = true;
         wait = (lib_->*where)(g);
     }
-    if (wait.empty())
-        return nullptr;
     bool pending = false;
-    tex = g_->texture_file_async(wait, &pending);
-    if (!pending)
-        wait.clear();
-    return tex;
+    if (!wait.empty())
+    {
+        tex = g_->texture_file_async(wait, &pending);
+        if (!pending)
+            wait.clear();
+    }
+    if (old && (tex || !pending))
+    {
+        g_->free_texture(old); /* its new one is here (or there is none) */
+        old = nullptr;
+    }
+    return tex ? tex : old;
 }
 
 Texture *App::cover_of(Game &g)
 {
-    const bool had = g.cover != nullptr;
-    Texture *t = picture(g.cover, g.cover_tried, g.cover_wait, &Library::cover_path, g);
+    const bool had = g.cover != nullptr || g.cover_old != nullptr;
+    Texture *t = picture(g.cover, g.cover_old, g.cover_tried, g.cover_wait, &Library::cover_path, g);
     if (t && !had)
-        g.cover_at = time_; /* it fades in */
+        g.cover_at = time_; /* it fades in (not one taking an old one's place) */
     return t;
 }
 
@@ -155,17 +199,17 @@ void App::launch_cover_now()
 
 Texture *App::disc_of(Game &g)
 {
-    return picture(g.disc, g.disc_tried, g.disc_wait, &Library::disc_path, g);
+    return picture(g.disc, g.disc_old, g.disc_tried, g.disc_wait, &Library::disc_path, g);
 }
 
 Texture *App::back_of(Game &g)
 {
-    return picture(g.back, g.back_tried, g.back_wait, &Library::back_path, g);
+    return picture(g.back, g.back_old, g.back_tried, g.back_wait, &Library::back_path, g);
 }
 
 Texture *App::spine_of(Game &g)
 {
-    return picture(g.spine, g.spine_tried, g.spine_wait, &Library::spine_path, g);
+    return picture(g.spine, g.spine_old, g.spine_tried, g.spine_wait, &Library::spine_path, g);
 }
 
 Texture *App::save_icon(Save &s)
@@ -363,11 +407,152 @@ bool App::nav(std::uint32_t bit, float &timer, double dt)
     return false;
 }
 
+/* The menu Wii Remote's buttons as the DualSense's (Porpoise's own menus only):
+ * the D-pad navigates, A confirms (Cross), B goes back (Circle), + and - are
+ * Triangle and Square (each screen's extra actions), 1 and 2 are L1 and R1
+ * (the tabs). HOME does nothing here: it never reaches the console's own
+ * menu, which only the PS button opens. */
+std::uint32_t wii_menu_bits(std::uint16_t b)
+{
+    namespace db = porpoise::dolphinbar;
+    using namespace porpoise::pad;
+    std::uint32_t out = 0;
+    if (db::menu_sideways())
+    {
+        /* Held sideways, the D-pad on the left: its Up points left. 1
+         * confirms and 2 goes back; A Sort & Filter; + and - the tabs.
+         * B is a shift for what the sideways Remote lacks: B + 1 Options
+         * (Favorite, Done), B + 2 R2, B + - L2; B alone, let go without
+         * another, Square (Details, Apply) for that frame. */
+        static bool b_was = false, b_chord = false;
+        const bool b_now = b & db::RbB;
+        if (b & db::RbUp) out |= BtnLeft;
+        if (b & db::RbDown) out |= BtnRight;
+        if (b & db::RbLeft) out |= BtnDown;
+        if (b & db::RbRight) out |= BtnUp;
+        if (b & db::RbA) out |= BtnTriangle;
+        if (b_now)
+        {
+            if (!b_was)
+                b_chord = false;
+            if (b & db::RbOne) out |= BtnOptions;
+            if (b & db::RbTwo) out |= BtnR2;
+            if (b & db::RbMinus) out |= BtnL2;
+            if (b & (db::RbOne | db::RbTwo | db::RbMinus | db::RbPlus | db::RbA | db::RbUp | db::RbDown |
+                     db::RbLeft | db::RbRight))
+                b_chord = true;
+        }
+        else
+        {
+            if (b_was && !b_chord)
+                out |= BtnSquare;
+            if (b & db::RbOne) out |= BtnCross;
+            if (b & db::RbTwo) out |= BtnCircle;
+            if (b & db::RbMinus) out |= BtnL1;
+        }
+        if (b & db::RbPlus) out |= BtnR1;
+        b_was = b_now;
+        return out;
+    }
+    if (b & db::RbUp) out |= BtnUp;
+    if (b & db::RbDown) out |= BtnDown;
+    if (b & db::RbLeft) out |= BtnLeft;
+    if (b & db::RbRight) out |= BtnRight;
+    if (b & db::RbA) out |= BtnCross;   /* confirm */
+    if (b & db::RbB) out |= BtnCircle;  /* back */
+    if (b & db::RbPlus) out |= BtnR1;   /* the next tab or page */
+    if (b & db::RbMinus) out |= BtnL1;  /* the one before */
+    if (b & db::RbOne) out |= BtnTriangle; /* Sort & Filter */
+    if (b & db::RbTwo) out |= BtnR2;    /* R2's things: GameCube or Wii saves, the next page */
+    /* HOME: nothing */
+    const db::MenuNunchuk nc = db::menu_nunchuk();
+    if (nc.present)
+    {
+        if (nc.c) out |= BtnOptions; /* Favorite */
+        if (nc.z) out |= BtnSquare;  /* Details */
+        if (nc.x < -0.55f) out |= BtnLeft;
+        if (nc.x > 0.55f) out |= BtnRight;
+        if (nc.y > 0.55f) out |= BtnUp;
+        if (nc.y < -0.55f) out |= BtnDown;
+    }
+    return out;
+}
+std::uint32_t gc_menu_bits()
+{
+    namespace gc = porpoise::ns2gc;
+    using namespace porpoise::pad;
+    const gc::Pad p = gc::pad();
+    if (!p.connected)
+        return 0;
+    static const struct
+    {
+        std::uint32_t gc, pad;
+    } kMap[] = {{gc::GcA, BtnCross},    {gc::GcB, BtnCircle}, {gc::GcX, BtnSquare},  {gc::GcY, BtnTriangle},
+                {gc::GcStart, BtnOptions}, {gc::GcZ, BtnR1},  {gc::GcZL, BtnL1},     {gc::GcL, BtnL2},
+                {gc::GcR, BtnR2},       {gc::GcUp, BtnUp},    {gc::GcDown, BtnDown}, {gc::GcLeft, BtnLeft},
+                {gc::GcRight, BtnRight}};
+    std::uint32_t out = 0;
+    for (const auto &m : kMap)
+        if (p.buttons & m.gc)
+            out |= m.pad;
+    /* the triggers pressed most of the way: as their click */
+    if (p.lt > 0x6000) out |= BtnL2;
+    if (p.rt > 0x6000) out |= BtnR2;
+    /* the control stick (libretro's way, y + down) */
+    constexpr int kPush = int(0.55f * 32767);
+    if (p.lx < -kPush) out |= BtnLeft;
+    if (p.lx > kPush) out |= BtnRight;
+    if (p.ly < -kPush) out |= BtnUp;
+    if (p.ly > kPush) out |= BtnDown;
+    return out;
+}
+
+void App::follow_last_controller(std::uint32_t pad_held, std::uint32_t wii_held, bool remote_there,
+                                 std::uint32_t gc_held)
+{
+    bool wii = g_->wii_buttons(), gc = g_->gc_buttons();
+    if (wii_held & ~wii_prev_)
+        wii = true, gc = false;
+    if (gc_held & ~gc_prev_)
+        gc = true, wii = false;
+    if (pad_held & ~raw_held_) /* raw_held_ is still the last frame's */
+        wii = gc = false;
+    if (!remote_there)
+        wii = false; /* the Wii Remote is gone */
+    if (!porpoise::ns2gc::connected())
+        gc = false;
+    wii_prev_ = wii_held;
+    gc_prev_ = gc_held;
+    g_->set_wii_buttons(wii);
+    g_->set_gc_buttons(gc);
+    g_->set_wii_sideways(wii && porpoise::dolphinbar::menu_sideways());
+}
+
 App::Action App::update(const Input &in, double dt)
 {
     time_ += dt;
+    ui_dt_ = dt > 0 && dt < 0.1 ? dt : 1.0 / 60.0;
     prev_ = held_;
     held_ = in.held;
+    /* The menu Wii Remote beside the DualSense (not on the controller test,
+     * where its buttons are what's being tested). */
+    if (screen_ != Screen::Controllers)
+    {
+        const std::uint32_t wii = wii_menu_bits(porpoise::dolphinbar::menu_buttons());
+        /* the Switch 2's GameCube controller too; its buttons count as the
+         * DualSense's for the prompts */
+        const std::uint32_t gc = gc_menu_bits();
+        follow_last_controller(in.held, wii, porpoise::dolphinbar::menu_remote() >= 0, gc);
+        held_ |= wii | gc;
+    }
+    else
+    {
+        /* The test screen: the Switch 2's GameCube controller works it too,
+         * except on its own page, where its buttons are what's tested. */
+        const std::uint32_t gc = ctl_sel_ == 7 ? 0 : gc_menu_bits();
+        follow_last_controller(in.held, 0, porpoise::dolphinbar::menu_remote() >= 0, gc);
+        held_ |= gc;
+    }
     raw_prev_ = raw_held_;
     raw_held_ = in.held;
     stick_x_ = in.stick_x;
@@ -376,6 +561,50 @@ App::Action App::update(const Input &in, double dt)
     if (in.stick_x > 0.55f) held_ |= BtnRight;
     if (in.stick_y < -0.55f) held_ |= BtnUp;
     if (in.stick_y > 0.55f) held_ |= BtnDown;
+
+    /* 5.1: the phone's own Settings: its smoothing is kept, and Run Test on TV
+     * opens the Phone Remote Test (from the menus; never over a game). */
+    if (const int sm = porpoise::phonepad::smoothing(); sm != settings_->phone_smoothing)
+    {
+        /* (once it has stayed put for a second: a slider being dragged, or a page sending it over
+         * and over, isn't a write of the settings file every frame) */
+        if (sm != phone_sm_seen_)
+        {
+            phone_sm_seen_ = sm;
+            phone_sm_since_ = time_;
+        }
+        else if (time_ - phone_sm_since_ >= 1.0)
+        {
+            settings_->phone_smoothing = draft_.phone_smoothing = sm;
+            settings_->save(settings_path_);
+        }
+    }
+    /* Turned on in Settings and then not kept: the page stops with it. */
+    if (!draft_.phone_pointer && !settings_->phone_pointer && porpoise::phonepad::enabled())
+        porpoise::phonepad::set_enabled(false);
+    /* Connect Your Phone: shown as Phone as Wii Remote is turned on, its code
+     * as soon as the PS5 has an address, and gone once a phone is on. */
+    {
+        const bool row_on = draft_.phone_pointer;
+        if (row_on && !phone_row_was_on_ && phone_row_seen_ && !dialog_.open && !porpoise::phonepad::connected())
+            open_phone_connect();
+        phone_row_was_on_ = row_on;
+        phone_row_seen_ = true;
+        if (dialog_.open && dialog_.kind == DialogKind::PhoneConnect)
+        {
+            /* (another phone than those already on: the code is also how a second player joins) */
+            const int phones = porpoise::phonepad::phones();
+            phone_connect_had_ = std::min(phone_connect_had_, phones);
+            if (phones > phone_connect_had_)
+            {
+                close_dialog();
+                ctl_toast(0, tr("Phone connected"), tr("On the phone: Settings, then Set Up Pointing"));
+            }
+            else if (!dialog_.picture)
+                if (const std::string url = phone_url(); !url.empty())
+                    dialog_.picture = report_qr(*g_, url);
+        }
+    }
 
     /* L1 alone changes tab as it's let go; L1 + Square is the account panel. */
     if (pressed(BtnL1))
@@ -390,12 +619,102 @@ App::Action App::update(const Input &in, double dt)
         l1_armed_ = false;
     }
 
-    const bool left = nav(BtnLeft, rep_left_, dt), right = nav(BtnRight, rep_right_, dt);
+    /* The Move's pointer, in the Porpoise look's library and a game's page
+     * (its Start held a second turns it on and off there). */
+    {
+        const bool place = glass() && tab_ == Tab::Library &&
+                           (screen_ == Screen::Main || screen_ == Screen::Details) && !gl_menu_ && !isl_open_ &&
+                           !dialog_.open && lib_ && lib_->shown() > 0;
+        /* (5.1: or player 1's phone, pointing) */
+        mp_frame(held_, place && (mp_on_ || porpoise::pad::snapshot(0).phone_point), false, 150.0f);
+        if (mp_hold_ && place)
+        {
+            mp_on_ = !mp_on_;
+            sfx(Sound::MovingTab);
+            /* Turned on pointing at the screen: that's its middle. The island
+             * says so, as it does a controller coming and going. */
+            if (mp_on_)
+                porpoise::pad::centre_now(0);
+            ctl_toast(mp_on_ ? 0 : 3, mp_on_ ? tr("Move pointer on") : tr("Move pointer off"),
+                      mp_on_ ? tr("Point, and pull T \xC2\xB7 hold Start to turn it off")
+                             : tr("Hold Start to turn it back on"));
+        }
+    }
+    bool left = nav(BtnLeft, rep_left_, dt), right = nav(BtnRight, rep_right_, dt);
     const bool up = nav(BtnUp, rep_up_, dt), down = nav(BtnDown, rep_down_, dt);
     auto &games = lib_->games();
+    if (mp_live_ && lib_->shown() > 0)
+    {
+        const int shown = lib_->shown();
+        if (screen_ == Screen::Main)
+        {
+            /* T held and swept: the row follows the hand. */
+            const int step = mp_take_step();
+            if (step > 0)
+                left = true;
+            else if (step < 0)
+                right = true;
+            if (mp_click_ >= kMpGame && mp_click_ < kMpGame + shown)
+            {
+                const int i = mp_click_ - kMpGame;
+                if (i == selected_)
+                    held_ |= BtnSquare; /* the one in front: its page (Square, as the prompt has it) */
+                else
+                {
+                    swipe_from_ = selected_;
+                    swipe_dir_ = i > selected_ ? 1 : -1;
+                    selected_ = i;
+                    lib_->set_selected(Library::key_of(games[std::size_t(i)]));
+                    sfx(Sound::GameRow);
+                }
+            }
+        }
+        else if (screen_ == Screen::Details)
+        {
+            mp_steps_ = 0;
+            const int count = details_shots_ > 0 ? 5 : 4;
+            if (mp_moved_to_ >= kMpDetails && mp_moved_to_ < kMpDetails + count &&
+                details_row_ != mp_moved_to_ - kMpDetails)
+            {
+                details_row_ = mp_moved_to_ - kMpDetails;
+                sfx(Sound::MenuScroll);
+            }
+            if (mp_click_ >= kMpDetails && mp_click_ < kMpDetails + count)
+            {
+                details_row_ = mp_click_ - kMpDetails;
+                held_ |= BtnCross;
+            }
+        }
+    }
     Action action = Action::None;
     home_pad_sync(); /* the Revolution look's pointer */
+    /* The DolphinBar in the menus: the menu Remote (light), or everything for
+     * Controllers & Accessories (full); never while a game has it
+     * (porpoise_dolphinbar.hpp). And the setting for the Remotes' speakers. */
+    porpoise::dolphinbar::monitor(true);
+    /* Full only on the test screen itself: the Settings section shows what
+     * the light set-up knows too, and switching the Remote over (its
+     * MotionPlus on and off, other reports) each time the section came into
+     * view held up the menu Remote's input (a PS5 test). */
+    porpoise::dolphinbar::set_full_detail(screen_ == Screen::Controllers);
+    porpoise::usbhid::set_speaker_enabled(settings_->real_wiimote_speaker);
+    if (tab_ == Tab::Settings && screen_ == Screen::Main)
+        refresh_controller_rows();
     poll_texture_packs(); /* Settings > Textures: the packs' counts, when counted */
+    ctl_watch();          /* controllers coming and going: notices */
+    porpoise::move::set_camera(settings_->ps3_eye); /* the PS3 Eye, looked for while it's on */
+    porpoise::move::set_ball_color(settings_->move_color); /* the light, and what the Eye looks for */
+    menu_haptics();
+    if (lib_->hide_duplicates() != settings_->hide_duplicates)
+    {
+        /* Settings > Games > Hide Duplicate Games, as it is now. */
+        auto &all = lib_->games();
+        const std::string key = lib_->shown() > 0 ? Library::key_of(all[std::size_t(std::clamp(selected_, 0, lib_->shown() - 1))]) : "";
+        lib_->set_hide_duplicates(settings_->hide_duplicates);
+        keep_selection(key);
+    }
+    island_tick(dt); /* the island's swipes and size (4.5: every theme has it) */
+    glass_tick(dt);  /* (the side menu's, in every theme too) */
     if (update_nand_job())
         return Action::None; /* a Wii's system data being imported: the menus wait */
     {
@@ -419,11 +738,19 @@ App::Action App::update(const Input &in, double dt)
     screen_anim_ = calm ? 0.0f : std::max(0.0f, screen_anim_ - float(dt) * 4.5f);
     dialog_.anim = calm ? 1.0f : std::min(1.0f, dialog_.anim + float(dt) * 6.0f);
     flip_anim_ = calm ? 0.0f : std::max(0.0f, flip_anim_ - float(dt) * 2.4f);
+    gl_back_ = calm || screen_ != Screen::Main ? 0.0f : std::max(0.0f, gl_back_ - float(dt) * 2.6f);
     swipe_anim_ = calm ? 0.0f : std::max(0.0f, swipe_anim_ - float(dt) * 3.4f);
     zoom_anim_ = calm ? 0.0f : std::max(0.0f, zoom_anim_ - float(dt) * 1.9f);
     right_x_ = std::fabs(in.right_x) > 0.15f ? in.right_x : 0.0f;
     {
-        const float target = (box_back_ ? kPi : 0.0f) + right_x_ * 0.9f;
+        /* 5.1: in the flow, the right stick turns the chosen case a little, and lifts or lowers it. */
+        const bool on = glass() && screen_ == Screen::Main && !dialog_.open;
+        const float ry = std::fabs(in.right_y) > 0.15f ? in.right_y : 0.0f;
+        gl_touch_ = smooth(gl_touch_, on ? right_x_ * 0.8f : 0.0f, dt, 9.0f);
+        gl_touch_y_ = smooth(gl_touch_y_, on ? ry : 0.0f, dt, 9.0f);
+    }
+    {
+        const float target = (box_back_ ? kPi : 0.0f) + (glass() ? gl_turn_ : right_x_ * 0.9f);
         box_yaw_ = calm ? target : smooth(box_yaw_, target, dt, 7.0f);
     }
     if (pill_x_ >= 0 && tab_w_[0] > 0)
@@ -446,6 +773,22 @@ App::Action App::update(const Input &in, double dt)
         update_failed_ = false;
         open_dialog(DialogKind::Info, tr("The update didn't finish"), tr(update_error_), "");
     }
+    if (!crash_checked_ && !dialog_.open && !acct_.open && !share_.open && !dns_.open && !hub_.open && !sys_.open &&
+        !code_.open && screen_ == Screen::Main && wizard_step_ < 0 && !welcome_after_dialog_)
+    {
+        /* 5.1: Porpoise closed on a crash last time (the trace shows it): offer
+         * Report a Bug's report right away, while what happened is still there. */
+        crash_checked_ = true;
+        if (!porpoise::debuglog::last_crash().empty())
+        {
+            open_dialog(DialogKind::CrashReport, tr("Porpoise Closed Unexpectedly"),
+                        tr("Porpoise kept what happened last time. Save a report to share it in the RIPALDA "
+                           "Discord's bug reports, with the game and what you were doing."),
+                        tr("Save Report"));
+            dialog_.no = tr("Not Now");
+            dialog_.choice = 1;
+        }
+    }
     if (testing_notice_ && !dialog_.open && !acct_.open && !share_.open && !dns_.open && !hub_.open && !sys_.open && !code_.open &&
         screen_ == Screen::Main &&
         wizard_step_ < 0 && !welcome_after_dialog_)
@@ -465,6 +808,27 @@ App::Action App::update(const Input &in, double dt)
         settings_->testing_notice = kNoticeId;
         settings_->save(settings_path_);
     }
+    if (whats_new_ && !testing_notice_ && !dialog_.open && !acct_.open && !share_.open && !dns_.open && !hub_.open &&
+        !sys_.open && !code_.open && screen_ == Screen::Main && wizard_step_ < 0 && !welcome_after_dialog_)
+    {
+        /* What's new in this release, once (after a test build's notice). */
+        whats_new_ = false;
+        open_dialog(DialogKind::Info, tr("What's New in Porpoise 5.1"),
+                    tr("Each one is in Settings, and in the in-game menu where it fits."), "");
+        dialog_.checks = {
+            {true, tr("Your phone as a Wii Remote: scan a code, then point, tilt and swing. Up to four phones.")},
+            {true, tr("Switch Pro Controllers, the Switch 2's Pro Controller and Joy-Con 2.")},
+            {true, tr("Add a Controller: every way to play, each with its steps, in one place.")},
+            {true, tr("Real Wii Remotes: a setup that shows what Porpoise sees at every step.")},
+            {true, tr("A new in-game menu: a wide panel with large save states, or a dock.")},
+            {true, tr("The FPS counter in every theme's look, with an Advanced view.")},
+            {true, tr("Games run faster, with a quicker start and smoother menus.")},
+            {true, tr("After a crash, Porpoise offers to save a report the next time it starts.")},
+        };
+        dialog_.icons = {kIconPhone, kIconControls, kIconAdd, kIconRemote, kIconPanel, kIconFps, kIconBolt, kIconReport};
+        settings_->whats_new = 51;
+        settings_->save(settings_path_);
+    }
     if (dialog_.open)
         return update_dialog(left, right);
     if (acct_.open)
@@ -482,7 +846,7 @@ App::Action App::update(const Input &in, double dt)
     if (screen_ == Screen::Achievements)
         return update_achievements_screen(up, down);
     if (screen_ == Screen::Welcome)
-        return update_welcome(left, right, dt);
+        return update_welcome(up, down, left, right, dt);
     if (screen_ == Screen::Browse)
         return update_browser(up, down);
     if (screen_ == Screen::TileArt)
@@ -499,6 +863,8 @@ App::Action App::update(const Input &in, double dt)
         return update_states(left, right);
     if (screen_ == Screen::Shots)
         return update_shots(left, right, up, down);
+    if (screen_ == Screen::Controllers)
+        return update_controllers(up, down, left, right);
     if (screen_ == Screen::Sort)
     {
         /* Sort & filter: the order, which games, covers and info now. Changes
@@ -515,7 +881,7 @@ App::Action App::update(const Input &in, double dt)
             if (sort_row_ == 0)
                 lib_->sort(Library::Sort((int(lib_->sort_order()) + 4 + step) % 4));
             else
-                lib_->set_show(Library::Show((int(lib_->show()) + 4 + step) % 4));
+                lib_->set_show(Library::Show((int(lib_->show()) + 5 + step) % 5));
             keep_selection(key);
             lib_->save();
             sfx(Sound::MenuScroll);
@@ -533,7 +899,7 @@ App::Action App::update(const Input &in, double dt)
             if (sort_row_ == 0)
                 lib_->sort(Library::Sort((int(lib_->sort_order()) + 1) % 4));
             else
-                lib_->set_show(Library::Show((int(lib_->show()) + 1) % 4));
+                lib_->set_show(Library::Show((int(lib_->show()) + 1) % 5));
             keep_selection(key);
             lib_->save();
             sfx(Sound::MenuScroll);
@@ -549,9 +915,10 @@ App::Action App::update(const Input &in, double dt)
         open_account();
         return Action::None;
     }
-    if (screen_ == Screen::Details && pressed(BtnSquare) && lib_->shown() > 0)
+    if (screen_ == Screen::Details && pressed(BtnSquare) && lib_->shown() > 0 && !glass())
     {
-        /* Square on Details: the game's achievements, as last kept. */
+        /* Square on Details: the game's achievements, as last kept (the
+         * Porpoise look shows them in the details instead). */
         const Game &game = games[std::size_t(std::clamp(selected_, 0, lib_->shown() - 1))];
         if (details_achievements(game).valid())
         {
@@ -559,10 +926,25 @@ App::Action App::update(const Input &in, double dt)
             return Action::None;
         }
     }
+    if (!glass())
+    {
+        /* 4.5: the side menu, in every theme. */
+        bool handled = false;
+        const Action a = update_side_menu(left, right, up, down, handled);
+        if (handled)
+            return a;
+    }
     if (starcube())
     {
         bool handled = false;
         const Action a = update_starcube(left, right, up, down, handled);
+        if (handled)
+            return a;
+    }
+    if (glass())
+    {
+        bool handled = false;
+        const Action a = update_glass(left, right, up, down, dt, handled);
         if (handled)
             return a;
     }
@@ -613,12 +995,13 @@ App::Action App::update(const Input &in, double dt)
                 sfx(Sound::GameRow);
             }
         }
-        if (up && details_row_ > 0)
+        /* The Porpoise look's buttons are in a row: left and right. */
+        if ((glass() ? left : up) && details_row_ > 0)
         {
             --details_row_;
             sfx(Sound::MenuScroll);
         }
-        if (down && details_row_ < (details_shots_ > 0 ? 4 : 3))
+        if ((glass() ? right : down) && details_row_ < (details_shots_ > 0 ? 4 : 3))
         {
             ++details_row_;
             sfx(Sound::MenuScroll);
@@ -626,6 +1009,14 @@ App::Action App::update(const Input &in, double dt)
         if (pressed(BtnCircle))
         {
             open_screen(Screen::Main);
+            if (!calm && tab_ == Tab::Library)
+            {
+                /* The case flies back into its place in the row, the page fading
+                 * as it goes (every theme: Revolution's tile zooms back out). */
+                gl_back_ = 1.0f;
+                screen_anim_ = 0;
+                box_back_ = false;
+            }
             sfx(Sound::DetailsFlip);
         }
         if (pressed(BtnTriangle))
@@ -635,8 +1026,10 @@ App::Action App::update(const Input &in, double dt)
         }
         if (pressed(BtnOptions) && !games.empty())
         {
-            lib_->toggle_favourite(games[std::size_t(selected_)]);
-            sfx(games[std::size_t(selected_)].favourite ? Sound::LaunchGame : Sound::MovingTab);
+            /* Options - start - plays it, straight in. */
+            action = start_game(&games[selected_], "", false, true);
+            sfx(Sound::LaunchGame);
+            return action;
         }
         if (pressed(BtnCross) && !games.empty())
         {
@@ -665,9 +1058,9 @@ App::Action App::update(const Input &in, double dt)
         return action;
     }
 
-    if (l1_tap_)
+    if (l1_tap_ && !glass()) /* the Porpoise look: the filters (update_glass) */
         set_tab((int(tab_) + 2) % 3, -1);
-    if (pressed(BtnR1))
+    if (pressed(BtnR1) && !glass())
         set_tab((int(tab_) + 1) % 3, +1);
 
     if (tab_ == Tab::Library && (!games.empty() || revolution()))
@@ -738,8 +1131,10 @@ App::Action App::update(const Input &in, double dt)
         }
         if (fav && shown > 0)
         {
-            lib_->toggle_favourite(games[std::size_t(selected_)]);
-            sfx(games[std::size_t(selected_)].favourite ? Sound::LaunchGame : Sound::MovingTab);
+            /* Options - the controller's start - starts it, straight in (past
+             * the Wii controller setup). Favorites: the side menu's. */
+            action = start_game(&games[selected_], "", false, true);
+            sfx(Sound::LaunchGame);
         }
         if (details && shown > 0)
         {
@@ -760,7 +1155,7 @@ App::Action App::update(const Input &in, double dt)
                 start_zoom(+1);
             }
         }
-        if (pressed(BtnTriangle))
+        if (pressed(BtnTriangle) && !glass()) /* the Porpoise look: its menu */
         {
             sfx(Sound::MenuScroll);
             screen_ = Screen::Sort;
@@ -872,6 +1267,13 @@ void App::set_tab(int tab, int dir)
 
 void App::open_screen(Screen s)
 {
+    static const char *const names[] = {"Main",     "Details", "Sort",         "Browse",  "Game Settings",
+                                        "Mapping",  "States",  "Wii Guide",    "Controller Hub", "Welcome",
+                                        "Achievements", "Tile Art", "Shots"};
+    const int i = int(s);
+    if (s != screen_)
+        porpoise::debuglog::app("screen: %s (look %d, mode %d)", i >= 0 && i < 13 ? names[i] : "?",
+                                settings_ ? settings_->ui_theme : -1, settings_ ? settings_->ui_mode : -1);
     screen_ = s;
     screen_anim_ = 1.0f;
 }
@@ -886,6 +1288,7 @@ void App::open_dialog(DialogKind kind, const std::string &title, const std::stri
     dialog_.kind = kind;
     dialog_.no.clear();
     dialog_.checks.clear();
+    dialog_.icons.clear();
     dialog_.title = title;
     dialog_.message = message;
     dialog_.yes = yes;
@@ -950,9 +1353,51 @@ void App::offer_jailbreak_retry()
     dialog_.choice = 1;
 }
 
+void App::teal_button(float bx, float by, float bw, float bh, const std::string &label)
+{
+    in_true_color([&] {
+        Gfx &g = *g_;
+        g.panel(bx, by, bw, bh, rgba(0x35D2FF), 1, kR, rgba(0x0B86B0), 2.2f);
+        /* (fitted: a long label in a larger Text Size ran past the button) */
+        g.text_mid(Font::Bold, ts(28), bx + bw * 0.5f, by + bh * 0.5f, rgba(0x05293C), Align::Center,
+                   fit(g, Font::Bold, ts(28), label, bw - 20));
+    });
+}
+
+std::string App::phone_url()
+{
+    if (time_ - phone_url_at_ >= 2.0 || time_ < phone_url_at_ || phone_url_.empty())
+        if (time_ - phone_url_at_ >= 0.5 || time_ < phone_url_at_)
+        {
+            phone_url_at_ = time_;
+            phone_url_ = porpoise::phonepad::url();
+        }
+    return phone_url_;
+}
+
+void App::open_phone_connect()
+{
+    porpoise::phonepad::set_enabled(true);
+    phone_connect_had_ = porpoise::phonepad::phones();
+    const std::string url = porpoise::phonepad::url();
+    open_dialog(DialogKind::PhoneConnect, tr("Connect Your Phone"),
+                "1.  " + tr("Scan the code with your phone's camera. The phone and the PS5 need the same Wi-Fi.") + "\n" +
+                    "2.  " + tr("If the phone says the page isn't private, choose to continue.") + "\n" + "3.  " +
+                    tr("On the phone, tap Set Up Pointing."),
+                "");
+    if (!url.empty())
+        dialog_.picture = report_qr(*g_, url);
+}
+
 void App::close_dialog()
 {
     dialog_.open = false;
+    if (dialog_.picture && dialog_.picture == report_qr_)
+    {
+        /* (the code's picture is the dialog's to free) */
+        report_qr_ = nullptr;
+        report_url_.clear();
+    }
     if (dialog_.picture)
     {
         g_->free_texture(dialog_.picture);
@@ -1065,6 +1510,12 @@ App::Action App::update_dialog(bool left, bool right)
                 return Action::StayInSandbox;
             }
             return Action::RetryJailbreak;
+        }
+        if (kind == DialogKind::CrashReport)
+        {
+            if (choice == 1)
+                show_report_saved();
+            return Action::None;
         }
         if (kind == DialogKind::SandboxNotice)
         {
@@ -1270,84 +1721,149 @@ void App::draw_dialog()
         return;
     Gfx &g = *g_;
     const float t = ease_out(dialog_.anim);
-    g.set_layer();
-    g.panel(0, 0, 1920, 1080, rgba(0x02040C, 0.62f * t), 1, 0);
-    g.set_layer(0, 24.0f * (1.0f - t), t);
-    const float w = 820;
-    /* Most dialogs are a line or two; a few (the sandbox help) run longer. The
-     * box grows with the text, so allow enough lines for those and still fit. */
+    /* 5.1: one card for every look, drawn in its own colors: white with ink on the light looks
+     * (Revolution, Porpoise Light), near-black on Porpoise's dark ones, deep blue on Legacy and
+     * Star Cube. Rounded, solid, no rim or glow; pill buttons; what's new as a grid with icons. */
+    const bool light = g.toned(), navy = !light && !glass();
+    struct Pal
+    {
+        Color card, edge, title, body, tile, veil, ok, warn;
+    };
+    const Pal p = light  ? Pal{rgba(0xFFFFFF), rgba(0xD9DFE8), rgba(0x14171C), rgba(0x414A57), rgba(0x101828, 0.055f),
+                               rgba(0x0B1220, 0.46f), rgba(0x1E9E5A), rgba(0xC77A12)}
+                  : navy ? Pal{starcube() ? rgba(0x17124A) : rgba(0x0F1B52),
+                               starcube() ? rgba(0x7667E6, 0.85f) : rgba(0x4C6FD8, 0.85f), rgba(0xFFFFFF), rgba(0xD3DCFF),
+                               rgba(0xFFFFFF, 0.07f), rgba(0x02040C, 0.66f), rgba(0x4ADE80), rgba(0xFFB347)}
+                         : Pal{rgba(0x12161E), rgba(0xFFFFFF, 0.14f), rgba(0xFFFFFF), rgba(0xC4CCD8), rgba(0xFFFFFF, 0.06f),
+                               rgba(0x02040C, 0.64f), rgba(0x4ADE80), rgba(0xFFB347)};
+    const Color kTeal = rgba(0x35D2FF), kTealInk = rgba(0x05293C);
+    const bool grid = !dialog_.icons.empty() && dialog_.icons.size() == dialog_.checks.size();
+    const float pad = 56;
+    const float w = grid ? 1320.0f : dialog_.checks.size() > 5 ? 1040.0f : 820.0f;
+    /* Most dialogs are a line or two; a few (the sandbox help) run longer: the card grows with the text. */
     const auto lines = dialog_.message.empty() ? std::vector<std::string>{}
-                                               : wrap(g, Font::Regular, ts(28), dialog_.message, w - 112, 12);
-    /* A checklist: each item's lines, beside its mark. */
+                                               : wrap(g, Font::Regular, ts(27), dialog_.message, w - 2 * pad, 12);
+    const float tile_gap = 16, tile_w = (w - 2 * pad - tile_gap) * 0.5f, item_size = grid ? ts(24) : ts(26);
+    const float item_line = grid ? 31.0f : 34.0f;
     std::vector<std::vector<std::string>> items;
-    float checks_h = 0;
+    float checks_h = 0, tile_h = 96;
     for (const auto &c : dialog_.checks)
     {
-        items.push_back(wrap(g, Font::Regular, ts(27), c.second, w - 112 - 62, 4));
-        checks_h += float(items.back().size()) * 36 + 22;
+        items.push_back(wrap(g, Font::Regular, item_size, c.second, grid ? tile_w - 118 : w - 2 * pad - 48, 4));
+        if (grid)
+            tile_h = std::max(tile_h, 34.0f + float(items.back().size()) * item_line);
+        else
+            checks_h += float(items.back().size()) * item_line + 16;
     }
+    if (grid)
+        checks_h = float((items.size() + 1) / 2) * (tile_h + tile_gap) - tile_gap;
     const float pic_h = dialog_.picture && dialog_.picture->width > 0
                             ? std::min(300.0f, 420.0f * float(dialog_.picture->height) / float(dialog_.picture->width))
                             : 0.0f;
     const float pic_w = pic_h > 0 ? pic_h * float(dialog_.picture->width) / float(dialog_.picture->height) : 0.0f;
-    const float h = 248 + float(lines.size()) * 38 + (pic_h > 0 ? pic_h + 24 : 0.0f) + checks_h -
-                    (lines.empty() && checks_h > 0 ? 20.0f : 0.0f);
-    const float x = 960 - w * 0.5f, y = 540 - h * 0.5f - 20;
-    Glass face;
-    face.tint = rgba(0x16348F, 0.92f);
-    face.rim = dialog_.danger ? kDanger : rgba(0x8BD9FF);
-    face.radius = kR;
-    face.rim_w = 2.4f;
-    face.glow = 14;
-    face.phase = 0.4f;
-    glass_block(g, 960, y + h * 0.5f, w, h, 18, 0, 0, 42, face);
-    g.text_mid(Font::Bold, ts(38), x + 56, y + 64, kWhite, Align::Left, fit(g, Font::Bold, ts(38), dialog_.title, w - 112));
-    float ly = y + 118;
-    if (pic_h > 0)
-    {
-        /* Where the game was left. */
-        g.panel(960 - pic_w * 0.5f - 4, ly - 14, pic_w + 8, pic_h + 8, rgba(0x07102E, 0.6f), 1, 12,
-                rgba(0x8BD9FF, 0.7f), 1.6f);
-        g.image(dialog_.picture, 960 - pic_w * 0.5f, ly - 10, pic_w, pic_h, {}, 10);
-        ly += pic_h + 24;
-    }
-    for (const std::string &l : lines)
-    {
-        /* Under a picture, centred beneath it. */
-        if (pic_h > 0)
-            g.text_mid(Font::Regular, ts(28), 960, ly, kSoft, Align::Center, l);
-        else
-            g.text_mid(Font::Regular, ts(28), x + 56, ly, kSoft, Align::Left, l);
-        ly += 38;
-    }
-    for (std::size_t i = 0; i < items.size(); ++i)
-    {
-        draw_check_mark(x + 56 + 20, ly, 40, dialog_.checks[i].first);
-        for (const std::string &l : items[i])
+    const float head = 112, bh = 62;
+    const float body_h = (pic_h > 0 ? pic_h + 26 : 0.0f) + float(lines.size()) * 37 +
+                         (checks_h > 0 ? checks_h + (lines.empty() ? 0.0f : 22.0f) : 0.0f);
+    const float h = head + body_h + 36 + bh + 44;
+    const float x = 960 - w * 0.5f, y = std::max(24.0f, 540 - h * 0.5f - 16);
+    const float bym = y + h - 44 - bh * 0.5f;
+    g.set_layer();
+    in_true_color([&] { g.panel(0, 0, 1920, 1080, with_alpha(p.veil, p.veil.a * t), 1, 0); });
+    g.set_layer(0, 24.0f * (1.0f - t), t);
+    in_true_color([&] {
+        g.panel(x - 8, y - 2, w + 16, h + 20, rgba(0x000000, light ? 0.10f : 0.30f), 1, 44); /* its shadow */
+        g.panel(x, y, w, h, p.card, 1, 34, dialog_.danger ? rgba(0xE5484D, 0.9f) : p.edge, dialog_.danger ? 2.0f : 1.4f);
+        /* the heading (what's new: Porpoise's mark beside it) */
+        float tx = x + pad;
+        if (grid && g.brand_mask())
         {
-            g.text_mid(Font::Regular, ts(27), x + 56 + 62, ly, dialog_.checks[i].first ? kSoft : kWhite, Align::Left,
-                       l);
-            ly += 36;
+            g.image(g.brand_mask(), tx - 6, y + 66 - 32, 64, 64, kTeal);
+            tx += 70;
         }
-        ly += 22;
-    }
-    /* Buttons: Cancel and the action, or just OK. */
-    const float bh = 60, by = y + h - 56 - bh * 0.5f;
-    auto button = [&](float bx, float bw, const std::string &label, bool on, bool danger) {
-        g.panel(bx, by, bw, bh, on ? (danger ? rgba(0xB0305A, 0.92f) : rgba(0x1F63F0, 0.92f)) : rgba(0x07102E, 0.5f),
-                0.7f, kR, on ? (danger ? kDanger : kIcy) : rgba(0x3D5AB0, 0.8f), on ? 2.2f : 1.4f, on ? 8 : 0,
-                on ? 0.25f : 0.0f);
-        g.text_mid(Font::Bold, ts(28), bx + bw * 0.5f, by + bh * 0.5f, on ? kWhite : kSoft, Align::Center,
-                   title_case(label));
-    };
-    if (dialog_.yes.empty())
-        button(x + w - 56 - 220, 220, tr("OK"), true, false);
-    else
-    {
-        button(x + w - 56 - 220, 220, dialog_.yes, dialog_.choice == 1, dialog_.danger);
-        button(x + w - 56 - 220 - 24 - 220, 220, dialog_.no.empty() ? tr("Cancel") : dialog_.no,
-               dialog_.choice == 0, false);
-    }
+        g.text_mid(Font::ExtraBold, ts(40), tx, y + 66, p.title, Align::Left,
+                   fit(g, Font::ExtraBold, ts(40), dialog_.title, x + w - pad - tx));
+        float ly = y + head + 16;
+        if (pic_h > 0)
+        {
+            /* Where the game was left. */
+            g.image(dialog_.picture, 960 - pic_w * 0.5f, ly - 16, pic_w, pic_h, {}, 16);
+            ly += pic_h + 26;
+        }
+        for (const std::string &l : lines)
+        {
+            if (pic_h > 0) /* under a picture, centred beneath it */
+                g.text_mid(Font::Regular, ts(27), 960, ly, p.body, Align::Center, l);
+            else
+                g.text_mid(Font::Regular, ts(27), x + pad, ly, p.body, Align::Left, l);
+            ly += 37;
+        }
+        if (!items.empty() && !lines.empty())
+            ly += 22;
+        ly -= 16;
+        for (std::size_t i = 0; i < items.size(); ++i)
+        {
+            if (grid)
+            {
+                /* a tile: its icon in a teal chip, its line beside it */
+                const float ix = x + pad + float(i % 2) * (tile_w + tile_gap), iy = ly + float(i / 2) * (tile_h + tile_gap);
+                g.panel(ix, iy, tile_w, tile_h, p.tile, 1, 22);
+                g.panel(ix + 20, iy + tile_h * 0.5f - 29, 58, 58, with_alpha(kTeal, light ? 0.20f : 0.16f), 1, 29);
+                if (Texture *icon = ig_icon(dialog_.icons[i]))
+                    g.image(icon, ix + 20 + 13, iy + tile_h * 0.5f - 16, 32, 32, light ? rgba(0x0B7FA8) : kTeal);
+                float ty = iy + tile_h * 0.5f - float(items[i].size() - 1) * item_line * 0.5f;
+                for (const std::string &l : items[i])
+                {
+                    g.text_mid(Font::SemiBold, item_size, ix + 98, ty, light ? p.title : p.body, Align::Left, l);
+                    ty += item_line;
+                }
+                continue;
+            }
+            /* a line of a checklist: a small tick, or a mark that something needs doing */
+            const bool ok = dialog_.checks[i].first;
+            const Color mark = ok ? p.ok : p.warn;
+            const float cx = x + pad + 15, cy = ly + 17;
+            g.panel(cx - 15, cy - 15, 30, 30, with_alpha(mark, 0.18f), 1, 15);
+            if (ok)
+            {
+                auto bar = [&](float x0, float y0, float x1, float y1) {
+                    const float dx = x1 - x0, dy = y1 - y0, len = std::sqrt(dx * dx + dy * dy);
+                    const float th = 1.7f, nx = -dy / len * th, ny = dx / len * th;
+                    const Corner c[4] = {{x0 + nx, y0 + ny, 1}, {x1 + nx, y1 + ny, 1}, {x1 - nx, y1 - ny, 1}, {x0 - nx, y0 - ny, 1}};
+                    g.quad3d(nullptr, c, len, th * 2, mark, th, false, false);
+                };
+                bar(cx - 6.5f, cy + 0.5f, cx - 2.0f, cy + 5.0f);
+                bar(cx - 2.0f, cy + 5.0f, cx + 6.8f, cy - 4.6f);
+            }
+            else
+                g.text_mid(Font::ExtraBold, 20, cx, cy + 1, mark, Align::Center, "!");
+            float ty = cy;
+            for (const std::string &l : items[i])
+            {
+                g.text_mid(ok ? Font::Regular : Font::SemiBold, item_size, x + pad + 48, ty, ok ? p.body : p.title, Align::Left, l);
+                ty += item_line;
+            }
+            ly += float(items[i].size()) * item_line + 16;
+        }
+        /* Buttons, as pills: the one chosen filled (Porpoise's teal; red where it can't be undone). */
+        auto button = [&](float right, const std::string &label, bool on, bool danger) {
+            const std::string text = title_case(label);
+            const float bw = std::max(200.0f, g.measure(Font::Bold, ts(27), text) + 76), bx = right - bw;
+            if (on)
+                g.panel(bx, bym - bh * 0.5f, bw, bh, danger ? rgba(0xE5484D) : kTeal, 1, bh * 0.5f);
+            else
+                g.panel(bx, bym - bh * 0.5f, bw, bh, with_alpha(p.tile, p.tile.a * 1.5f), 1, bh * 0.5f, p.edge, 1.4f);
+            g.text_mid(Font::Bold, ts(27), bx + bw * 0.5f, bym, on ? (danger ? rgba(0xFFFFFF) : kTealInk) : p.body,
+                       Align::Center, text);
+            return bx;
+        };
+        if (dialog_.yes.empty())
+            button(x + w - pad, tr("OK"), true, false);
+        else
+        {
+            const float left = button(x + w - pad, dialog_.yes, dialog_.choice == 1, dialog_.danger);
+            button(left - 18, dialog_.no.empty() ? tr("Cancel") : dialog_.no, dialog_.choice == 0, false);
+        }
+    });
     g.set_layer();
     drawing_dialog_ = true;
     if (dialog_.yes.empty())
@@ -1488,40 +2004,72 @@ std::string App::clock_text() const
     return buf;
 }
 
-/* The Porpoise mark and name, centred on cy. Ruben's textured logo
- * (assets/brand/logo.png) replaces the tinted silhouette when it is there. */
-void App::draw_brand(float cy)
+/* Ruben's wordmark (assets/brand/wordmark*.png, tools/make-wordmark.py) at x,
+ * centred on cy, h tall. style: 0 the dolphin in cyan and the name in white
+ * (dark backdrops), 1 all white (OLED), 2 all black (light backdrops).
+ * Returns its width. */
+float App::draw_wordmark(float x, float cy, float h, float alpha, int style)
 {
     Gfx &g = *g_;
-    if (!logo_tried_)
+    if (!wordmark_tried_)
     {
-        logo_tried_ = true;
-        const std::string path = g.asset_dir() + "/brand/logo.png";
-        if (access(path.c_str(), R_OK) == 0)
-            logo_ = g.texture_file(path);
+        wordmark_tried_ = true;
+        wordmark_ = g.texture_file(g.asset_dir() + "/brand/wordmark.png");
+        wordmark_mark_ = g.texture_file(g.asset_dir() + "/brand/wordmark-mark.png");
     }
-    float x = 48;
-    if (logo_ && logo_->height > 0)
-    {
-        const float h = 72, w = std::min(160.0f, h * float(logo_->width) / float(logo_->height));
-        g.image(logo_, x, cy - h * 0.5f, w, h, kWhite);
-        x += w + 16;
-    }
+    if (!wordmark_ || wordmark_->height <= 0)
+        return 0;
+    const float w = h * float(wordmark_->width) / float(wordmark_->height);
+    /* (for the boot to land on, and hidden until it has) */
+    brand_box_[0] = x;
+    brand_box_[1] = cy;
+    brand_box_[2] = h;
+    brand_style_ = style;
+    brand_seen_ = true;
+    alpha *= brand_alpha();
+    if (alpha <= 0.003f)
+        return w;
+    in_true_color([&] {
+        g.image(wordmark_, x, cy - h * 0.5f, w, h, style == 2 ? rgba(0x15181F, alpha) : rgba(0xFFFFFF, alpha));
+        if (style == 0 && wordmark_mark_)
+            g.image(wordmark_mark_, x, cy - h * 0.5f, w, h, rgba(0x35D2FF, alpha));
+        if (kChannel != Channel::Release)
+        {
+            /* A test build's tag right of the name, in the logo's own ink: the
+             * dolphin's cyan by the colour logo, white by the all-white one,
+             * black by the all-black one. */
+            const Color ink = style == 2 ? rgba(0x15181F, alpha) : style == 1 ? rgba(0xFFFFFF, alpha)
+                                                                               : rgba(0x35D2FF, alpha);
+            const std::string tag = kChannel == Channel::Alpha ? "ALPHA" : "BETA";
+            const float size = h * 0.24f, ph = h * 0.36f, pad = h * 0.13f;
+            const float pw = g.measure(Font::Bold, size, tag, size * 0.08f) + pad * 2;
+            const float px = x + w + h * 0.16f, py = cy + h * 0.04f - ph * 0.5f;
+            const bool was_solid = g.solid();
+            g.set_solid(true);
+            g.panel(px, py, pw, ph, rgba(0x000000, 0.0f), 1.0f, ph * 0.5f, ink, std::max(1.5f, h * 0.026f));
+            g.set_solid(was_solid);
+            g.text_mid(Font::Bold, size, px + pw * 0.5f, py + ph * 0.5f, ink, Align::Center, tag, size * 0.08f);
+        }
+    });
+    return w;
+}
+
+float App::glide(Glide &gl, float target, float jump, float rate)
+{
+    const double since = time_ - gl.last;
+    gl.last = time_;
+    if (since < 0 || since > 0.25 || (settings_ && settings_->reduced_motion) || std::fabs(target - gl.at) > jump)
+        gl.at = target;
     else
-    {
-        if (g.brand_mask())
-            g.image(g.brand_mask(), x, cy - 32, 64, 64, kCyan);
-        x += 82;
-    }
-    const float word = g.text_mid(Font::SemiBold, 30, x, cy, rgba(0xBFE9FF), Align::Left, "PORPOISE", 7.0f);
-    if (kChannel != Channel::Release)
-    {
-        /* A test build: its tag after the wordmark. */
-        const std::string tag = kChannel == Channel::Alpha ? "ALPHA" : "BETA";
-        const float tx = x + word + 10, tw = g.measure(Font::Bold, 20, tag, 2.0f) + 22;
-        g.panel(tx, cy - 16, tw, 32, rgba(0xFFB547, 0.95f), 1, 16);
-        g.text_mid(Font::Bold, 20, tx + tw * 0.5f, cy, rgba(0x2A1A00), Align::Center, tag, 2.0f);
-    }
+        gl.at += (target - gl.at) * std::min(1.0f, float(since) * rate);
+    return gl.at;
+}
+
+/* The Porpoise wordmark at the top left: black on the light looks, the cyan
+ * dolphin and the white name on the dark ones. */
+void App::draw_brand(float cy)
+{
+    draw_wordmark(48, cy, 76, 1.0f, revolution() ? 2 : 0);
 }
 
 void App::draw_curtain(float amount)
@@ -1529,32 +2077,80 @@ void App::draw_curtain(float amount)
     if (amount <= 0.0f)
         return;
     Gfx &g = *g_;
-    if (!logo_tried_)
+    if (!closing_tried_)
     {
-        logo_tried_ = true;
-        const std::string path = g.asset_dir() + "/brand/logo.png";
-        if (access(path.c_str(), R_OK) == 0)
-            logo_ = g.texture_file(path);
+        closing_tried_ = true;
+        closing_ = g.texture_file(g.asset_dir() + "/brand/wordmark-large.png");
     }
     const float a = std::min(1.0f, amount);
+    /* Solid black, whatever the look: its dark fills are see-through (the
+     * Porpoise look's), and the game just left showed through the curtain,
+     * held there while it closed. */
+    const Look was = g.look();
+    {
+        Look plain = was;
+        plain.hue = -1;
+        plain.saturation = 1;
+        plain.dark = 1;
+        plain.fill_alpha = 1;
+        plain.mono = false;
+        g.set_look(plain);
+    }
+    const bool solid = g.solid();
+    g.set_solid(true);
     g.panel(-20, -20, 1960, 1120, rgba(0x02040C, a), 1.0f, 0);
-    /* As it lifts, the dolphin swells a little and goes first, with its glow
-     * (the same as the boot's: no jump between them). */
+    g.set_solid(solid);
+    /* 5.1: Porpoise's logo, as at the start. It breathes, slowly, while it
+     * waits (still there, not stuck), and goes first as the black lifts. */
     const float m = a * a;
-    g.blob(960, 540, 900, 900, rgba(0x2F6BFF, 0.16f * m));
-    draw_mark(960, 540, 220 * (1.0f + 0.18f * (1.0f - a)), with_alpha(kWhite, m));
+    const float breath = settings_ && settings_->reduced_motion ? 1.0f : 0.86f + 0.14f * std::cos(g.frame_time() * 2.2f);
+    if (closing_ && closing_->height > 0)
+    {
+        const float lh = 164, lw = lh * float(closing_->width) / float(closing_->height);
+        const bool toned = g.toned();
+        g.set_tone(false);
+        g.image(closing_, 960 - lw * 0.5f, 500 - lh * 0.5f, lw, lh, with_alpha(kWhite, m * breath));
+        /* A light passes over it now and then, as across something polished: bright where it is,
+         * gone everywhere else, and only on the logo's own shape. */
+        if (!closing_shine_tried_)
+        {
+            closing_shine_tried_ = true;
+            closing_shine_ = g.texture_file(g.asset_dir() + "/brand/wordmark-large-mask.png");
+        }
+        if (closing_shine_ && !(settings_ && settings_->reduced_motion))
+        {
+            const float at = std::fmod(float(g.frame_time()), 2.8f) / 1.15f * 1.5f - 0.25f; /* -0.25 .. 1.25, then a rest */
+            const int cols = 72, rows = 4;
+            const float x0 = 960 - lw * 0.5f, y0 = 500 - lh * 0.5f;
+            for (int cx = 0; cx < cols; ++cx)
+                for (int ry = 0; ry < rows; ++ry)
+                {
+                    const float u = (float(cx) + 0.5f) / cols, v = (float(ry) + 0.5f) / rows;
+                    const float d = (u - at - (0.5f - v) * 0.09f) / 0.055f;
+                    const float k = std::exp(-d * d);
+                    if (k < 0.02f)
+                        continue;
+                    const float uv[4] = {float(cx) / cols, float(ry) / rows, float(cx + 1) / cols, float(ry + 1) / rows};
+                    g.image_part(closing_shine_, x0 + lw * uv[0], y0 + lh * uv[1], lw / cols + 0.3f, lh / rows + 0.3f, uv,
+                                 with_alpha(kWhite, 0.62f * k * m));
+                }
+        }
+        g.set_tone(toned);
+    }
+    if (!curtain_note_.empty() && a > 0.6f)
+    {
+        const float na = (a - 0.6f) / 0.4f;
+        const bool toned = g.toned();
+        g.set_tone(false);
+        g.text_mid(Font::SemiBold, ts(38), 960, 690, rgba(0xE6EDFA, 0.95f * na), Align::Center, curtain_note_);
+        g.set_tone(toned);
+    }
+    g.set_look(was);
 }
 
 bool App::draw_mark(float cx, float cy, float width, Color tint)
 {
     Gfx &g = *g_;
-    if (logo_ && logo_->width > 0)
-    {
-        /* Ruben's logo keeps its own colours; only the tint's fade applies. */
-        const float h = width * float(logo_->height) / float(logo_->width);
-        g.image(logo_, cx - width * 0.5f, cy - h * 0.5f, width, h, with_alpha(kWhite, tint.a));
-        return true;
-    }
     if (!g.brand_mask())
         return false;
     g.image(g.brand_mask(), cx - width * 0.5f, cy - width * 0.5f, width, width, tint);
@@ -1613,7 +2209,8 @@ void App::draw_top_bar()
     keycap(bar_x - 66, Glyph::L1, "L1");
     keycap(bar_x + bar_w + 66, Glyph::R1, "R1");
 
-    g.text_mid(Font::SemiBold, ts(27), 1866, kBarCy, kWhite, Align::Right, clock_text());
+    /* What's connected and the time: the island (ui_app_glass.cpp), drawn
+     * over the page by draw(). */
 }
 
 /* Two keycaps side by side (L2 R2, L1 R1) where a prompt's glyph would be;
@@ -1621,6 +2218,13 @@ void App::draw_top_bar()
 float App::draw_key_pair(float x, float cy, Glyph which, bool measure_only)
 {
     Gfx &g = *g_;
+    if (which == kKeyL2R2 && g.wii_buttons())
+    {
+        /* The Wii Remote's 2 does what L2 and R2 do (wii_menu_bits). */
+        if (!measure_only)
+            g.glyph(Glyph::R2, x + 22, cy, 44, kWhite);
+        return 44;
+    }
     const char *a = which == kKeyL1R1 ? "L1" : "L2";
     const char *b = which == kKeyL1R1 ? "R1" : "R2";
     if (g.has_icons())
@@ -1655,6 +2259,19 @@ void App::draw_prompts(const std::vector<std::pair<Glyph, std::string>> &left_in
          screen_ == Screen::Achievements) &&
         !drawing_dialog_)
         return; /* the dialog (or the account panel, the achievements page) brings its own */
+    if (glass())
+    {
+        /* The Porpoise look: its own, small, bottom left (the other screens' and
+         * the dialogs' too). */
+        if ((dialog_.open || acct_.open || share_.open || dns_.open || hub_.open || sys_.open || code_.open ||
+             screen_ == Screen::Achievements) &&
+            !drawing_dialog_)
+            return;
+        std::vector<std::pair<Glyph, std::string>> all = left_in;
+        all.insert(all.end(), right_in.begin(), right_in.end());
+        draw_glass_prompts(all, 1.0f, drawing_dialog_);
+        return;
+    }
     /* Every prompt is translated here, so callers write plain English. */
     std::vector<std::pair<Glyph, std::string>> left_tr, right_tr;
     for (const auto &p : left_in)
@@ -1781,7 +2398,7 @@ void App::draw_tile(Game *game, float cx, float cy, float w, float h, float yaw,
         else
         {
             g.quad3d(nullptr, b, w, h, with_alpha(rgba(0x13286F), alpha), inner_r, false, false);
-            Texture *mark = logo_ ? logo_ : g.brand_mask();
+            Texture *mark = g.brand_mask();
             if (mark)
             {
                 Corner lc[4];
@@ -1789,7 +2406,7 @@ void App::draw_tile(Game *game, float cx, float cy, float w, float h, float yaw,
                 rect_at(cx, cy, lw * 0.5f, lh * 0.5f, yaw, depth, 0, lc);
                 std::swap(lc[0], lc[1]);
                 std::swap(lc[2], lc[3]);
-                g.quad3d(mark, lc, lw, lh, with_alpha(logo_ ? kWhite : kCyan, 0.85f * alpha), 0, false, false);
+                g.quad3d(mark, lc, lw, lh, with_alpha(kCyan, 0.85f * alpha), 0, false, false);
             }
         }
         gloss_over(g, b, w, h, inner_r, cx / 1920.0f, alpha);
@@ -1934,7 +2551,7 @@ void App::draw_library(double time)
     }
 
     /* The games, in the view chosen in Settings > Interface. */
-    const int view = std::clamp(settings_->lib_view, 0, 9);
+    const int view = lib_view_now();
     switch (view)
     {
     case 8: draw_spines(time); break;
@@ -1969,7 +2586,7 @@ void App::draw_library(double time)
                                                          : tr("No GameCube games here"));
         g.text(Font::Regular, ts(28), 960, 580, kSoft, Align::Center,
                tr("Sort & Filter (Triangle) can show all of your games."));
-        draw_prompts({}, {{Glyph::Triangle, "Sort & Filter"}}, "");
+        draw_prompts({}, {{Glyph::Triangle, "Menu"}}, "");
         return;
     }
 
@@ -2001,8 +2618,7 @@ void App::draw_library(double time)
     draw_prompts({{Glyph::DPad, "Browse"},
                   {kKeyL2R2, lib_->sort_order() == Library::Sort::Title ? "Letters" : "Pages"},
                   {Glyph::Cross, "Play"}},
-                 {{Glyph::Options, sel.favourite ? "Unfavorite" : "Favorite"}, {Glyph::Square, "Details"},
-                  {Glyph::Triangle, "Sort & Filter"}},
+                 {{Glyph::Square, "Details"}, {Glyph::Triangle, "Menu"}},
                  pos);
 }
 
@@ -2025,12 +2641,7 @@ std::vector<int> App::recent_games()
 
 bool App::dock_shown()
 {
-    if (!settings_ || settings_->recent_style == 0 || tab_ != Tab::Library || starcube() ||
-        (revolution() && settings_->ui_layout == 0) || lib_->shown() == 0)
-        return false;
-    for (const Game &g : lib_->games())
-        if (g.last_played > 0)
-            return true;
+    /* 4.1: no Recently Played along the library's bottom. */
     return false;
 }
 
@@ -2193,6 +2804,7 @@ std::string App::library_count() const
     case Library::Show::Wii: return plural((long long)shown, "1 Wii game", "{n} Wii games");
     case Library::Show::GameCube: return plural((long long)shown, "1 GameCube game", "{n} GameCube games");
     case Library::Show::Channels: return plural((long long)shown, "1 channel", "{n} channels");
+    case Library::Show::Favourites: return plural((long long)shown, "1 favorite", "{n} favorites");
     default: return plural((long long)shown, "1 game", "{n} games");
     }
 }
@@ -2212,7 +2824,7 @@ void App::draw_sort()
     g.panel(x, y, w, h, rgba(0x13256F, 0.92f), 0.65f, kR, rgba(0x6FAEFF), 2.0f, 10, 0.25f);
     g.text_mid(Font::Bold, ts(36), x + 40, y + 62, kWhite, Align::Left, tr("Sort & Filter"));
     const std::string orders[4] = {tr("Title A-Z"), tr("Recently Played"), tr("Most Played"), tr("Favorites First")};
-    const std::string shows[4] = {tr("All Games"), tr("GameCube"), tr("Wii"), tr("Channels")};
+    const std::string shows[5] = {tr("All Games"), tr("GameCube"), tr("Wii"), tr("Channels"), tr("Favorites")};
     const std::string names[3] = {tr("Sort By"), tr("Show"), tr("Get Covers and Info Now")};
     const std::string values[3] = {orders[int(lib_->sort_order())], shows[int(lib_->show())], ""};
     for (int i = 0; i < 3; ++i)
@@ -2292,8 +2904,10 @@ void App::draw_details(double time)
     float disc_bottom = 0; /* below it, text may take the panel's whole width */
     if (Texture *disc = disc_of(game))
     {
-        const float d = 176, dcx = px + pw - 52 - d * 0.5f, dcy = py + 36 + d * 0.5f;
-        disc_bottom = dcy + d * 0.5f + 14;
+        /* A GameCube disc is the smaller one, as it is in your hand. */
+        const float full = 176, d = game.platform == "Wii" ? full : full * 0.80f;
+        const float dcx = px + pw - 52 - full * 0.5f, dcy = py + 36 + full * 0.5f;
+        disc_bottom = dcy + full * 0.5f + 14;
         const float angle = settings_->reduced_motion ? 0.0f : float(time) * 0.6f;
         Corner c[4];
         const float ca = std::cos(angle), sa = std::sin(angle), r = d * 0.5f;
@@ -2305,7 +2919,7 @@ void App::draw_details(double time)
         Corner gc[4];
         rect_at(dcx, dcy, r, r, 0, 0, 0, gc);
         gloss_over(g, gc, d, d, r, 0.7f);
-        text_w = pw - 104 - d - 30;
+        text_w = pw - 104 - full - 30;
     }
 
     const std::string title = game.db_title.empty() ? game.title : game.db_title;
@@ -2483,7 +3097,7 @@ void App::draw_details(double time)
             g.glyph(Glyph::Arrow, rx - 26, ry + rh * 0.5f, 32, kWhite, kPi * 0.5f);
     }
     g.set_layer(layer_dx_, layer_dy_, layer_fade_);
-    if (screen_ != Screen::States) /* the save states bring their own */
+    if (screen_ != Screen::States && screen_ != Screen::Main) /* the save states bring their own; Main: the page closing */
     {
         std::vector<std::pair<Glyph, std::string>> right = {
             {kKeyL2R2, "Other Games"}, {Glyph::Triangle, box_back_ ? "Front of Box" : "Back of Box"}};
@@ -2717,7 +3331,11 @@ void App::release_covers()
             g_->free_texture(game.back);
         if (game.spine)
             g_->free_texture(game.spine);
+        for (Texture *old : {game.cover_old, game.disc_old, game.back_old, game.spine_old})
+            if (old)
+                g_->free_texture(old);
         game.cover = game.disc = game.back = game.spine = nullptr;
+        game.cover_old = game.disc_old = game.back_old = game.spine_old = nullptr;
         game.cover_tried = game.disc_tried = game.back_tried = game.spine_tried = false;
     }
 }
@@ -2729,6 +3347,9 @@ void App::apply_look()
     if (!settings_)
         return;
     g_->set_look(look_for(*settings_));
+    g_->set_solid_icons(glass());
+    /* At 1080p (a 4K TV scales it up), the Porpoise look's small words a touch heavier. */
+    g_->set_text_boost(glass() && g_->target_width() < 2000.0f ? 0.045f : glass() ? 0.02f : 0.0f);
     g_->set_theme_fonts(fonts_for(*settings_));
     kR = th().radius;
     theme_seen_ = settings_->ui_theme;
@@ -2823,15 +3444,20 @@ void App::cover_arrived(const std::string &id)
     for (Game &game : lib_->games())
         if (game.id == id)
         {
-            if (game.cover)
-                g_->free_texture(game.cover);
-            if (game.disc)
-                g_->free_texture(game.disc);
-            if (game.back)
-                g_->free_texture(game.back);
-            if (game.spine)
-                g_->free_texture(game.spine);
-            game.cover = game.disc = game.back = game.spine = nullptr;
+            /* Shown as they were until the new ones have decoded (a box cut
+             * again flashed empty, then faded in). */
+            auto swap = [&](Texture *&tex, Texture *&was) {
+                if (!tex)
+                    return;
+                if (was)
+                    g_->free_texture(was);
+                was = tex;
+                tex = nullptr;
+            };
+            swap(game.cover, game.cover_old);
+            swap(game.disc, game.disc_old);
+            swap(game.back, game.back_old);
+            swap(game.spine, game.spine_old);
             game.cover_tried = game.disc_tried = game.back_tried = game.spine_tried = false;
         }
 }
@@ -2842,6 +3468,7 @@ void App::draw(double time)
 {
     Gfx &g = *g_;
     apply_look();
+    set_skin();
     /* The game the player is on: where its cover is drawn is kept, for the
      * glide into the launch screen. */
     if (!launch_ && lib_ && selected_ >= 0 && selected_ < lib_->shown())
@@ -2863,9 +3490,15 @@ void App::draw(double time)
         draw_starcube(time);
         return;
     }
+    if (glass())
+    {
+        draw_glass(time);
+        draw_move_pointer();
+        return;
+    }
     g.background();
     if (tab_ == Tab::Library && (screen_ == Screen::Main || screen_ == Screen::Sort) && settings_ &&
-        settings_->lib_view == 9)
+        lib_view_now() == 9)
         draw_spotlight_backdrop();
     if (th().light)
         g.set_tone(true);
@@ -2905,6 +3538,8 @@ void App::draw(double time)
         draw_tile_art(time);
     else if (screen_ == Screen::Shots)
         draw_shots(time);
+    else if (screen_ == Screen::Controllers)
+        draw_controllers(time);
     else if (screen_ == Screen::GameSettings)
         draw_settings();
     else if (screen_ == Screen::Mapping)
@@ -2917,7 +3552,24 @@ void App::draw(double time)
         switch (tab_)
         {
         case Tab::Library:
-            draw_library(time);
+            if (gl_back_ > 0.001f && screen_ == Screen::Main && lib_->shown() > 0)
+            {
+                /* Back from Details: the row fades in round the box as it flies
+                 * back to its place, the page fading away. */
+                const float u = 1.0f - gl_back_, k = u * u * (3.0f - 2.0f * u);
+                g.set_layer(dx, dy, fade * (0.2f + 0.8f * k));
+                draw_library(time);
+                const float flip = flip_anim_, lf = layer_fade_;
+                flip_anim_ = k;
+                layer_fade_ = fade * (1.0f - k) * (1.0f - k);
+                g.set_layer(dx, dy, layer_fade_);
+                draw_details(time);
+                flip_anim_ = flip;
+                layer_fade_ = lf;
+                g.set_layer(dx, dy, fade);
+            }
+            else
+                draw_library(time);
             if (screen_ == Screen::Sort)
                 draw_sort();
             break;
@@ -2929,7 +3581,14 @@ void App::draw(double time)
             break;
         }
     g.set_layer();
+    if (settings_->ui_theme == int(ThemeId::Porpoise))
+    {
+        g.set_tone(false);
+        draw_island(1);
+    }
+    draw_side_menu();
     draw_dialog();
+    draw_ctl_toasts();
     draw_update_overlay(time);
     g.set_intro(1, 0);
     draw_theme_overlay();
@@ -2955,7 +3614,7 @@ void App::draw_revolution(double time)
     /* The full-screen pages (the setups, the guide, a folder) have headings of their own. */
     const bool full_page = screen_ == Screen::WiiSetup || screen_ == Screen::WiiGuide || screen_ == Screen::Mapping ||
                            screen_ == Screen::Browse || screen_ == Screen::GameSettings ||
-                           screen_ == Screen::TileArt || screen_ == Screen::Shots;
+                           screen_ == Screen::TileArt || screen_ == Screen::Shots || screen_ == Screen::Controllers;
     if (!full_page)
         draw_rev_top_bar(!home);
     draw_zoom(time);
@@ -2986,6 +3645,8 @@ void App::draw_revolution(double time)
         draw_tile_art(time);
     else if (screen_ == Screen::Shots)
         draw_shots(time);
+    else if (screen_ == Screen::Controllers)
+        draw_controllers(time);
     else if (screen_ == Screen::GameSettings)
         draw_settings();
     else if (screen_ == Screen::Mapping)
@@ -3011,9 +3672,18 @@ void App::draw_revolution(double time)
             break;
         }
     g.set_layer();
+    if (!full_page)
+    {
+        /* 4.5: the island, top right (its words in Revolution's ink). */
+        g.set_tone(true);
+        draw_island(2);
+    }
+    draw_side_menu();
+    g.set_tone(true);
     draw_dialog();
     draw_update_overlay(time);
     g.set_tone(false);
+    draw_ctl_toasts();
     draw_rev_pointer();
     g.set_intro(1, 0);
 }
@@ -3085,17 +3755,35 @@ float App::launch_intro(double time) const
 {
     if (settings_ && settings_->reduced_motion)
         return 1.0f;
-    return std::clamp(float((time - launch_start_) / 0.5), 0.0f, 1.0f);
+    return std::clamp(float((time - launch_start_) / launch_intro_length()), 0.0f, 1.0f);
 }
 
-void App::begin_launch(Game *game)
+double App::launch_intro_length() const
+{
+    /* The Porpoise look's is longer: the case flips over into the launch
+     * screen while the library parts round it. */
+    return glass() ? 0.8 : 0.5;
+}
+
+void App::begin_launch(Game *game, double clock)
 {
     /* Where its cover was in the last frame: it glides from there. */
     launch_from_ok_ = game && game->cover && g_->watched(launch_from_) && launch_from_[2] > 8 && launch_from_[3] > 8;
+    if (!launch_from_ok_ && game && game->cover && glass())
+    {
+        /* Not on screen just before (a Wii game, from its controller setup):
+         * the case still turns over into place, from a little way off. */
+        launch_from_[0] = 960 - 120;
+        launch_from_[1] = 380 - 168 + 60;
+        launch_from_[2] = 240;
+        launch_from_[3] = 336;
+        launch_from_ok_ = true;
+    }
     launch_ = game;
+    gl_launching_ = true;
     launch_status_ = "Loading Dolphin";
     launch_progress_ = -1;
-    launch_start_ = time_;
+    launch_start_ = clock >= 0 ? clock : time_;
     if (game && !game->boot_menu) /* a menu's chosen game was marked when it was chosen */
         lib_->mark_played(*game);
 }
@@ -3118,6 +3806,11 @@ void App::draw_launch(double time)
     const float bg = ease(std::min(1.0f, k * 1.6f));
     const float rise = ease(std::clamp((k - 0.15f) / 0.6f, 0.0f, 1.0f));
     const float words = std::clamp((k - 0.6f) / 0.4f, 0.0f, 1.0f);
+    if (glass())
+    {
+        draw_glass_launch(time, k, bg, rise, words);
+        return;
+    }
     if (revolution())
     {
         g.set_tone(false);

@@ -33,6 +33,12 @@
 #include <time.h>
 
 #include "ps5fg/ps5_framegen.h"
+#ifndef PORPOISE_DESKTOP
+#include "lsfg/lossless_dll.h"
+#include "lsfg/lsfg_backend.h"
+#include "lsfg/lsfg_translate.h"
+#include <map>
+#endif
 #include "trace.hpp"
 
 extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance,
@@ -53,6 +59,10 @@ extern "C" int __wrap_sceVideoOutOpen(int user, int bus, int index, const void *
 extern "C" int sceVideoOutWaitVblank(int handle);
 extern "C" int sceVideoOutGetResolutionStatus(int handle, void *status);
 extern "C" int sceVideoOutClose(int handle);
+extern "C" int sceVideoOutIsOutputSupported(std::int32_t handle, std::uint32_t mode, const void *reserved1,
+                                            const void *reserved2, const void *reserved3);
+extern "C" int sceVideoOutConfigureOutput(std::int32_t handle, std::uint32_t mode, const void *reserved1,
+                                          const void *reserved2, const void *reserved3);
 #endif
 
 namespace
@@ -138,7 +148,14 @@ namespace
     X(vkUnmapMemory)                                                                             \
     X(vkCmdPipelineBarrier)                                                                      \
     X(vkCmdCopyImageToBuffer)                                                                    \
-    X(vkFreeCommandBuffers)
+    X(vkFreeCommandBuffers)                                                                      \
+    X(vkCreateImage)                                                                             \
+    X(vkDestroyImage)                                                                            \
+    X(vkGetImageMemoryRequirements)                                                              \
+    X(vkBindImageMemory)                                                                         \
+    X(vkCreateComputePipelines)                                                                  \
+    X(vkCmdDispatch)                                                                             \
+    X(vkCmdCopyBufferToImage)
 
 #define DECLARE(name) PFN_##name name = nullptr;
 PORPOISE_VK_INSTANCE_FUNCS(DECLARE)
@@ -992,7 +1009,79 @@ bool present_frame(const float clear[3], Draw draw, Before before, void *before_
     s.index = (s.index + 1) % s.slots;
     return true;
 }
+
+#include "porpoise_vk_smaa.inc"
+
+#ifndef PORPOISE_DESKTOP
+/* 5.0: Lossless Scaling frame generation's side of the device. The shaders
+ * come from the player's own Lossless.dll (nothing of Lossless Scaling ships
+ * with Porpoise), read once; the device is made with what they need only when
+ * that method is chosen and they were found. */
+struct LsfgSetup
+{
+    bool wanted = false; /* Settings > Video > Frame Generation Method: Lossless Scaling */
+    std::string folder;  /* where Lossless.dll is looked for */
+    bool probed = false;
+    lsfg::LosslessStatus status = lsfg::LosslessStatus::NotInstalled;
+    lsfg::ShaderModules modules;
+    std::string path;
+    bool needs_float16 = false, needs_int8 = false, needs_int16 = false, needs_memory_model = false;
+    bool needs_read_without_format = false, needs_write_without_format = false, needs_extended_formats = false;
+    bool device_has = false; /* this device was made with them */
+    /* The structures handed to the core for its device (it keeps the pointer). */
+    VkPhysicalDeviceShaderFloat16Int8Features f16{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
+    VkPhysicalDeviceVulkanMemoryModelFeatures vmm{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES};
+};
+LsfgSetup g_lsfg;
+
+void lsfg_probe()
+{
+    LsfgSetup &p = g_lsfg;
+    if (p.probed)
+        return;
+    p.probed = true;
+    p.path = lsfg::FindLosslessDll(p.folder);
+    lsfg::u64 size = 0;
+    p.status = lsfg::LoadShaderModules(p.path, p.modules, &size);
+    if (p.status != lsfg::LosslessStatus::Ok)
+    {
+        p.modules.clear();
+        ps5::debug::mark(("vk: lsfg: unavailable: " + p.path + ": " + lsfg::LosslessStatusText(p.status) +
+                          (p.status == lsfg::LosslessStatus::NotInstalled
+                               ? " (copy your own Lossless.dll from Lossless Scaling's folder there)"
+                               : ""))
+                             .c_str());
+        return;
+    }
+    for (const auto &[id, words] : p.modules)
+        for (const lsfg::u32 c : lsfg::DescribeSpirv(words).capabilities)
+        {
+            p.needs_float16 |= c == 9;
+            p.needs_int16 |= c == 22;
+            p.needs_int8 |= c == 39;
+            p.needs_extended_formats |= c == 49;
+            p.needs_read_without_format |= c == 55;
+            p.needs_write_without_format |= c == 56;
+            p.needs_memory_model |= c == 5345;
+        }
+    char line[200];
+    std::snprintf(line, sizeof line, "vk: lsfg: %s: %llu bytes, %zu shaders (float16 %d, int8 %d, memory model %d)",
+                  p.path.c_str(), static_cast<unsigned long long>(size), p.modules.size(), int(p.needs_float16),
+                  int(p.needs_int8), int(p.needs_memory_model));
+    ps5::debug::mark(line);
+}
+#endif
 } // namespace
+
+/* 5.1: a spin's step that lets the processor idle (PAUSE; a yield elsewhere). */
+static inline void cpu_relax()
+{
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __asm__ __volatile__("yield");
+#endif
+}
 
 namespace porpoise::vk
 {
@@ -1142,14 +1231,16 @@ void log_memory_types()
     }
 }
 
-bool open_device(const retro_hw_render_context_negotiation_interface_vulkan *negotiation)
+bool open_device(const retro_hw_render_context_negotiation_interface_vulkan *negotiation,
+                 void (*set_device_chain)(void *head))
 {
     log_memory_types();
     if (negotiation && negotiation->interface_type == RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN &&
         negotiation->create_device)
     {
         retro_vulkan_context context{};
-        const char *extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+        const char *extensions[3] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, nullptr, nullptr};
+        unsigned extension_count = 1;
         /* 3.1: frame generation's passes write 8- and 16-bit integer storage
          * images (ps5-framegen), which need this feature turned on; the core
          * adds it to what it turns on itself. */
@@ -1159,8 +1250,64 @@ bool open_device(const retro_hw_render_context_negotiation_interface_vulkan *neg
         required = VkPhysicalDeviceFeatures{};
         required.shaderStorageImageExtendedFormats = supported.shaderStorageImageExtendedFormats;
         s.fg_features = supported.shaderStorageImageExtendedFormats == VK_TRUE;
+#ifndef PORPOISE_DESKTOP
+        /* 5.0: Lossless Scaling frame generation's features, only when it is
+         * the method and its shaders were found (the core takes them through
+         * the patched core's porpoise_set_device_chain). */
+        g_lsfg.device_has = false;
+        if (set_device_chain)
+            set_device_chain(nullptr);
+        if (g_lsfg.wanted && set_device_chain)
+        {
+            lsfg_probe();
+            auto features2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+                vkGetInstanceProcAddr(s.instance, "vkGetPhysicalDeviceFeatures2"));
+            if (g_lsfg.status == lsfg::LosslessStatus::Ok && features2)
+            {
+                LsfgSetup &p = g_lsfg;
+                VkPhysicalDeviceShaderFloat16Int8Features have_f16{
+                    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
+                VkPhysicalDeviceVulkanMemoryModelFeatures have_mm{
+                    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES};
+                have_f16.pNext = &have_mm;
+                VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+                f2.pNext = &have_f16;
+                features2(s.gpu, &f2);
+                const bool ok = (!p.needs_float16 || have_f16.shaderFloat16) &&
+                                (!p.needs_memory_model || have_mm.vulkanMemoryModel) &&
+                                (!p.needs_int8 || have_f16.shaderInt8);
+                if (ok)
+                {
+                    if (p.needs_int16)
+                        required.shaderInt16 = supported.shaderInt16;
+                    if (p.needs_read_without_format)
+                        required.shaderStorageImageReadWithoutFormat = supported.shaderStorageImageReadWithoutFormat;
+                    if (p.needs_write_without_format)
+                        required.shaderStorageImageWriteWithoutFormat = supported.shaderStorageImageWriteWithoutFormat;
+                    p.f16 = VkPhysicalDeviceShaderFloat16Int8Features{
+                        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
+                    p.vmm = VkPhysicalDeviceVulkanMemoryModelFeatures{
+                        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES};
+                    p.f16.shaderFloat16 = p.needs_float16 ? VK_TRUE : VK_FALSE;
+                    p.f16.shaderInt8 = p.needs_int8 ? VK_TRUE : VK_FALSE;
+                    p.vmm.vulkanMemoryModel = p.needs_memory_model ? VK_TRUE : VK_FALSE;
+                    p.vmm.vulkanMemoryModelDeviceScope = p.needs_memory_model ? have_mm.vulkanMemoryModelDeviceScope : VK_FALSE;
+                    p.f16.pNext = p.needs_memory_model ? &p.vmm : nullptr;
+                    p.vmm.pNext = nullptr;
+                    extensions[extension_count++] = VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME;
+                    if (p.needs_memory_model)
+                        extensions[extension_count++] = VK_KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME;
+                    set_device_chain(&p.f16);
+                    p.device_has = true;
+                    ps5::debug::mark("vk: lsfg: the device is asked for its features");
+                }
+                else
+                    ps5::debug::mark("vk: lsfg: the GPU lacks float16, int8 or the memory model its shaders need");
+            }
+        }
+#endif
         if (!negotiation->create_device(&context, s.instance, s.gpu, s.surface, vkGetInstanceProcAddr,
-                                        extensions, 1, nullptr, 0, &required))
+                                        extensions, extension_count, nullptr, 0, &required))
         {
             ps5::debug::mark("vk: the core's create_device failed");
             return false;
@@ -1388,7 +1535,61 @@ int g_videoout = -1;
 int g_videoout_tries = 0;
 /* The handle the driver's WSI got from sceVideoOutOpen (below). */
 std::atomic<int> g_videoout_opened{-1};
+/* Refresh Rate: VRR (set_own_high_rate): asked for, and the handle put at 119.88 Hz. */
+std::atomic<bool> g_want_own_hfr{false};
+std::atomic<int> g_own_hfr_handle{-1};
+/* 5.0: the refresh timed when 119.88 Hz was taken (0 if it wasn't): VRR's
+ * slowest refresh there tells the pacer the TV is on VRR even if its own,
+ * later measure was thrown by a busy moment. */
+std::atomic<long long> g_open_period_ns{0};
+/* The clock frame generation waits on under VRR (set_virtual_vblank): a tick
+ * every g_virtual_ns, from the first wait on. */
+std::atomic<long long> g_virtual_ns{0};
+std::atomic<unsigned> g_virtual_changes{0};
+long long g_virtual_anchor = 0;
+long long mono_ns()
+{
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<long long>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+}
 } // namespace
+
+void set_own_high_rate(bool on)
+{
+    g_want_own_hfr.store(on);
+}
+
+bool own_high_rate()
+{
+    return g_own_hfr_handle.load() >= 0;
+}
+
+long long own_high_rate_period_ns()
+{
+    return g_open_period_ns.load();
+}
+
+void set_virtual_vblank(double hz)
+{
+    g_virtual_anchor = 0;
+    g_virtual_ns.store(hz > 20.0 && hz < 250.0 ? static_cast<long long>(1e9 / hz) : 0);
+    g_virtual_changes.fetch_add(1);
+    char line[96];
+    std::snprintf(line, sizeof line, "vk: frame generation's own refresh: %s %.2f Hz", hz > 20.0 ? "on," : "off", hz);
+    ps5::debug::mark(line);
+}
+
+unsigned virtual_vblank_changes()
+{
+    return g_virtual_changes.load();
+}
+
+double virtual_vblank_hz()
+{
+    const long long ns = g_virtual_ns.load();
+    return ns > 0 ? 1e9 / double(ns) : 0.0;
+}
 
 #ifdef PORPOISE_DESKTOP
 /* A desktop's V-Sync is the swapchain's (FIFO); there's no vblank to wait on
@@ -1406,6 +1607,7 @@ bool flip_status(std::uint64_t &, int &)
 {
     return false;
 }
+void restore_output() {}
 #else
 void note_videoout(int handle)
 {
@@ -1456,7 +1658,39 @@ bool vblank_ready()
 
 bool wait_vblank()
 {
+    if (const long long tick = g_virtual_ns.load(); tick > 0)
+    {
+        /* Frame generation under VRR: the next tick of Porpoise's own clock. */
+        const long long now = mono_ns();
+        if (g_virtual_anchor == 0 || now - g_virtual_anchor > 3600000000000LL)
+            g_virtual_anchor = now;
+        const long long next = g_virtual_anchor + ((now - g_virtual_anchor) / tick + 1) * tick;
+        for (;;)
+        {
+            const long long left = next - mono_ns();
+            if (left <= 0)
+                break;
+            if (left > 1500000)
+            {
+                const long long nap = left - 1000000;
+                timespec ts{static_cast<time_t>(nap / 1000000000LL), static_cast<long>(nap % 1000000000LL)};
+                nanosleep(&ts, nullptr);
+            }
+            else
+                cpu_relax(); /* 5.1: (as the pacer's last stretch) */
+        }
+        return true;
+    }
     return g_videoout >= 0 && sceVideoOutWaitVblank(g_videoout) == 0;
+}
+
+void restore_output()
+{
+    const int handle = g_own_hfr_handle.exchange(-1);
+    if (handle < 0)
+        return;
+    const int r = sceVideoOutConfigureOutput(handle, 1, nullptr, nullptr, nullptr);
+    ps5::debug::mark_value("vk: output back at 59.94 Hz (configure 1)", r);
 }
 
 bool flip_status(std::uint64_t &count, int &pending)
@@ -1493,6 +1727,14 @@ void set_picture_adjust(float saturation, float contrast, float warmth, float bl
     g_adjust[3] = bloom;
 }
 
+float g_crop[4] = {0, 0, 0, 0}; /* set_crop: left, top, right, bottom */
+
+void set_crop(const float crop[4])
+{
+    for (int i = 0; i < 4; ++i)
+        g_crop[i] = std::clamp(crop[i], 0.0f, 0.2f);
+}
+
 void set_game_colour_filter(int mode)
 {
     g_colour_filter = mode;
@@ -1505,6 +1747,10 @@ Push core_quad(unsigned width, unsigned height, float aspect, int filter, float 
 {
     if (aspect <= 0.0f)
         aspect = float(width) / float(height);
+    /* Cropped: what's left keeps its shape (a narrower picture, a taller one). */
+    const float keep_w = 1.0f - g_crop[0] - g_crop[2], keep_h = 1.0f - g_crop[1] - g_crop[3];
+    if (keep_w > 0.5f && keep_h > 0.5f)
+        aspect *= keep_w / keep_h;
     /* Aspect-fit into the screen, centred. */
     const float sw = float(s.extent.width), sh = float(s.extent.height);
     float w = sw, h = sw / aspect;
@@ -1519,10 +1765,10 @@ Push core_quad(unsigned width, unsigned height, float aspect, int filter, float 
     quad.rect[1] = y0 / sh * 2.0f - 1.0f;
     quad.rect[2] = (x0 + w) / sw * 2.0f - 1.0f;
     quad.rect[3] = (y0 + h) / sh * 2.0f - 1.0f;
-    quad.uv[0] = 0.0f;
-    quad.uv[1] = 0.0f;
-    quad.uv[2] = 1.0f;
-    quad.uv[3] = 1.0f;
+    quad.uv[0] = g_crop[0];
+    quad.uv[1] = g_crop[1];
+    quad.uv[2] = 1.0f - g_crop[2];
+    quad.uv[3] = 1.0f - g_crop[3];
     quad.color[0] = quad.color[1] = quad.color[2] = quad.color[3] = 1.0f;
     timespec now{};
     clock_gettime(CLOCK_MONOTONIC, &now);
@@ -1532,8 +1778,8 @@ Push core_quad(unsigned width, unsigned height, float aspect, int filter, float 
     quad.params[3] = float(g_colour_filter);
     for (int i = 0; i < 4; ++i)
         quad.adjust[i] = g_adjust[i];
-    quad.size[0] = float(width);
-    quad.size[1] = float(height);
+    quad.size[0] = float(width) * (1.0f - g_crop[0] - g_crop[2]);
+    quad.size[1] = float(height) * (1.0f - g_crop[1] - g_crop[3]);
     quad.size[2] = w;
     quad.size[3] = h;
     /* Where the picture sits, in the launcher's 1920x1080 design space, for
@@ -1557,7 +1803,32 @@ void present_core_frame(unsigned width, unsigned height, float aspect, int filte
         return;
     }
     const Push quad = core_quad(width, height, aspect, filter, strength);
-    present(black, &quad, s.core_image.image_view, sharp);
+    if (g_smaa.mode == 0 || g_smaa.failed)
+    {
+        present(black, &quad, s.core_image.image_view, sharp);
+        return;
+    }
+    /* 5.0: SMAA first, then the screen filter draws its result. */
+    struct Ctx
+    {
+        unsigned width, height;
+    } ctx{width, height};
+    Draw draw;
+    draw.quad = &quad;
+    draw.view = s.core_image.image_view;
+    draw.sampler = sharp ? s.sampler_nearest : s.sampler_linear;
+    (void)present_frame(
+        black, draw,
+        [](VkCommandBuffer cmd, unsigned slot, Draw &d, void *user) {
+            const Ctx &c = *static_cast<const Ctx *>(user);
+            d.view = smaa_apply(cmd, slot, d.view, c.width, c.height);
+        },
+        &ctx);
+}
+
+void set_smaa(int mode)
+{
+    g_smaa.mode = mode < 0 ? 0 : mode > 2 ? 2 : mode;
 }
 
 void present_clear(float r, float g, float b)
@@ -1593,8 +1864,21 @@ struct FrameGen
     VkFramebuffer fb[2] = {};
     VkImageView output_view = VK_NULL_HANDLE;
     bool debug_view = false;
+    int flow = 0;
+#ifndef PORPOISE_DESKTOP
+    /* 5.0: Lossless Scaling frame generation (lsfg::Backend, from PS5SX2) in
+     * place of the interpolator: its two frame images (views for drawing into)
+     * and its output. Only one frame between two of the game's. */
+    bool lsfg = false;
+    lsfg::Backend lsfg_backend;
+    VkImageView lsfg_in_view[2] = {};
+    bool lsfg_fresh = true; /* its images are still UNDEFINED */
+    std::uint64_t lsfg_shown = 0; /* the frame image last drawn (its count) */
+#endif
 };
 FrameGen g_fg;
+
+
 
 const float kBlack[3] = {0, 0, 0};
 
@@ -1652,6 +1936,25 @@ void fg_release()
         if (g_fg.pass)
             vkDestroyRenderPass(s.device, g_fg.pass, nullptr);
         g_fg.ip.destroy();
+#ifndef PORPOISE_DESKTOP
+        for (VkImageView &v : g_fg.lsfg_in_view)
+        {
+            if (v)
+                vkDestroyImageView(s.device, v, nullptr);
+            v = VK_NULL_HANDLE;
+        }
+        if (g_fg.lsfg)
+        {
+            char line[128];
+            std::snprintf(line, sizeof line, "vk: lsfg: closed after %llu game frames, %llu generated",
+                          static_cast<unsigned long long>(g_fg.lsfg_backend.Frames()),
+                          static_cast<unsigned long long>(g_fg.lsfg_backend.Generated()));
+            ps5::debug::mark(line);
+        }
+        g_fg.lsfg_backend.Destroy();
+        g_fg.lsfg = false;
+        g_fg.lsfg_fresh = true;
+#endif
         ps5::debug::mark("vk: frame generation closed");
     }
     g_fg.ok = false;
@@ -1665,6 +1968,115 @@ void fg_release()
         g_fg.fb_view[i] = VK_NULL_HANDLE;
     }
 }
+#ifndef PORPOISE_DESKTOP
+/* 5.0: one game frame through Lossless Scaling's frame generation: the game's
+ * picture drawn (as it is shown) into the chain's frame image, the passes, and
+ * what the present draws: the frame halfway between the last two when one was
+ * made and `show`, else the game's own. */
+void lsfg_frame(VkCommandBuffer cmd, unsigned slot, const Push &quad, bool sharp, bool reset, bool show,
+                unsigned width, unsigned height, bool &made, Draw &d)
+{
+    lsfg::Backend &lb = g_fg.lsfg_backend;
+    if (reset)
+        lb.Reset();
+    const std::uint64_t n = lb.Count();
+    const unsigned idx = unsigned(n % 2);
+    const VkImage target = lb.FrameImage();
+    auto barrier = [](VkImage image, VkImageLayout from, VkAccessFlags src, VkAccessFlags dst) {
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.srcAccessMask = src;
+        b.dstAccessMask = dst;
+        b.oldLayout = from;
+        b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = image;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        return b;
+    };
+    if (g_fg.lsfg_fresh)
+    {
+        /* Its images start UNDEFINED; the chain keeps them in GENERAL. */
+        VkImageMemoryBarrier first[3] = {
+            barrier(lb.FrameImage(0), VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT),
+            barrier(lb.FrameImage(1), VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT),
+            barrier(lb.OutputImage(), VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_SHADER_WRITE_BIT)};
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
+                             nullptr, 0, nullptr, 3, first);
+        g_fg.lsfg_fresh = false;
+    }
+    else
+    {
+        /* The frame this one replaces, and the output, were read (by the
+         * passes, and on screen) before they are written again. */
+        VkImageMemoryBarrier again[2] = {
+            barrier(target, VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT),
+            barrier(lb.OutputImage(), VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_SHADER_WRITE_BIT)};
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
+                             nullptr, 0, nullptr, 2, again);
+    }
+    VkDescriptorImageInfo info{};
+    info.sampler = sharp ? s.sampler_nearest : s.sampler_linear;
+    info.imageView = smaa_apply(cmd, slot, s.core_image.image_view, width, height);
+    info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    write.dstSet = s.fg_sets[slot];
+    write.dstBinding = 0;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.pImageInfo = &info;
+    vkUpdateDescriptorSets(s.device, 1, &write, 0, nullptr);
+    const VkFramebuffer fb = frame_buffer(g_fg.lsfg_in_view[idx]);
+    if (!fb)
+    {
+        made = false;
+        d.view = VK_NULL_HANDLE;
+        return;
+    }
+    VkClearValue clear{};
+    clear.color.float32[3] = 1.0f;
+    VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    rp.renderPass = g_fg.pass;
+    rp.framebuffer = fb;
+    rp.renderArea.extent = s.extent;
+    rp.clearValueCount = 1;
+    rp.pClearValues = &clear;
+    vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
+    VkViewport viewport{0, 0, float(s.extent.width), float(s.extent.height), 0, 1};
+    VkRect2D scissor{{0, 0}, s.extent};
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipeline_layout, 0, 1, &s.fg_sets[slot], 0, nullptr);
+    vkCmdPushConstants(cmd, s.pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Push),
+                       &quad);
+    vkCmdDraw(cmd, 4, 1, 0, 0);
+    vkCmdEndRenderPass(cmd);
+    /* The drawn frame, for the passes and (as the game's own frame) the screen. */
+    VkImageMemoryBarrier drawn = barrier(target, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                                         VK_ACCESS_SHADER_READ_BIT);
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &drawn);
+    made = lb.Record(cmd);
+    g_fg.lsfg_shown = n;
+    if (made)
+    {
+        VkImageMemoryBarrier out = barrier(lb.OutputImage(), VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT,
+                                           VK_ACCESS_SHADER_READ_BIT);
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0,
+                             nullptr, 0, nullptr, 1, &out);
+    }
+    d.view = made && show ? g_fg.output_view : g_fg.lsfg_in_view[idx];
+}
+
+/* The game's own frame last drawn, for present_real. */
+VkImageView lsfg_real_view()
+{
+    return g_fg.lsfg_in_view[g_fg.lsfg_shown % 2];
+}
+#endif
 } // namespace
 
 namespace fg
@@ -1736,6 +2148,61 @@ bool start(std::string &error)
         clock_gettime(CLOCK_MONOTONIC, &ts);
         return static_cast<long long>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
     }();
+#ifndef PORPOISE_DESKTOP
+    /* 5.0: Lossless Scaling's frame generation when it is the method and the
+     * device was made for it; Porpoise's own otherwise (or when it fails). */
+    if (g_lsfg.wanted && g_lsfg.device_has)
+    {
+        const char *lsfg_missing = nullptr;
+        std::string lsfg_why;
+        const float flow_scale =
+            g_fg.flow == 2 || (g_fg.flow == 0 && std::uint64_t(s.extent.width) * s.extent.height > 2560u * 1440u)
+                ? 0.5f
+                : 1.0f;
+        if (!lsfg::LoadVulkan(s.instance, s.device, vkGetInstanceProcAddr, vkGetDeviceProcAddr, &lsfg_missing))
+            lsfg_why = std::string("missing ") + (lsfg_missing ? lsfg_missing : "?");
+        else if (g_fg.lsfg_backend.Create(s.gpu, s.device, g_lsfg.modules, s.extent.width, s.extent.height, s.format,
+                                          flow_scale, lsfg_why))
+        {
+            bool views = true;
+            for (int i = 0; i < 2 && views; ++i)
+            {
+                VkImageViewCreateInfo iv{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+                iv.image = g_fg.lsfg_backend.FrameImage(std::uint32_t(i));
+                iv.viewType = VK_IMAGE_VIEW_TYPE_2D;
+                iv.format = s.format;
+                iv.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                views = vkCreateImageView(s.device, &iv, nullptr, &g_fg.lsfg_in_view[i]) == VK_SUCCESS;
+            }
+            VkImageViewCreateInfo ov{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            ov.image = g_fg.lsfg_backend.OutputImage();
+            ov.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            ov.format = lsfg::Backend::kOutputFormat;
+            ov.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            if (views && vkCreateImageView(s.device, &ov, nullptr, &g_fg.output_view) == VK_SUCCESS)
+            {
+                g_fg.lsfg = true;
+                g_fg.lsfg_fresh = true;
+                g_fg.ok = true;
+                char line[220];
+                std::snprintf(line, sizeof line, "vk: lsfg: Lossless Scaling frame generation ready at %ux%u, flow at %.0f%% (%s)",
+                              s.extent.width, s.extent.height, flow_scale * 100.0f, g_fg.lsfg_backend.Notes().c_str());
+                ps5::debug::mark(line);
+                return true;
+            }
+            for (VkImageView &v : g_fg.lsfg_in_view)
+            {
+                if (v)
+                    vkDestroyImageView(s.device, v, nullptr);
+                v = VK_NULL_HANDLE;
+            }
+            g_fg.lsfg_backend.Destroy();
+            lsfg_why = "image views";
+        }
+        g_lsfg.status = lsfg::LosslessStatus::TranslationFailed;
+        ps5::debug::mark(("vk: lsfg: couldn't start (" + lsfg_why + "); Porpoise's own frame generation is used").c_str());
+    }
+#endif
     if (!g_fg.ip.create(s.gpu, s.device, s.extent.width, s.extent.height, why, s.format))
     {
         vkDestroyRenderPass(s.device, g_fg.pass, nullptr);
@@ -1780,6 +2247,11 @@ void set_debug_view(bool on)
     g_fg.debug_view = on;
 }
 
+void set_flow(int mode)
+{
+    g_fg.flow = mode;
+}
+
 Shown frame(unsigned width, unsigned height, float aspect, int filter, float strength, bool reset, unsigned generated,
             bool show_generated, bool late)
 {
@@ -1792,8 +2264,11 @@ Shown frame(unsigned width, unsigned height, float aspect, int filter, float str
         bool sharp, reset, show, made;
         unsigned generated;
         int slot;
+        unsigned width, height;
     } ctx;
     ctx.slot = -1;
+    ctx.width = width;
+    ctx.height = height;
     ctx.quad = core_quad(width, height, aspect, filter, strength);
     ctx.screen = screen_quad();
     ctx.sharp = filter == 1;
@@ -1810,13 +2285,23 @@ Shown frame(unsigned width, unsigned height, float aspect, int filter, float str
         [](VkCommandBuffer cmd, unsigned slot, Draw &d, void *user) {
             Ctx &c = *static_cast<Ctx *>(user);
             c.slot = int(slot);
+#ifndef PORPOISE_DESKTOP
+            if (g_fg.lsfg)
+            {
+                lsfg_frame(cmd, slot, c.quad, c.sharp, c.reset, c.show, c.width, c.height, c.made, d);
+                return;
+            }
+#endif
             ps5::framegen::interpolator &ip = g_fg.ip;
             ip.prepare(cmd);
             ip.set_debug_view(g_fg.debug_view);
+            ip.set_half_res_flow(g_fg.flow == 2 ||
+                                 (g_fg.flow == 0 && uint64_t(s.extent.width) * s.extent.height > 2560u * 1440u));
             /* The game's picture, sampled as the screen samples it. */
             VkDescriptorImageInfo info{};
             info.sampler = c.sharp ? s.sampler_nearest : s.sampler_linear;
-            info.imageView = s.core_image.image_view;
+            /* 5.0: SMAA first, when it's on: frame generation works on the smoothed picture. */
+            info.imageView = smaa_apply(cmd, slot, s.core_image.image_view, c.width, c.height);
             info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             write.dstSet = s.fg_sets[slot];
@@ -1880,6 +2365,10 @@ bool present_generated(unsigned index)
 {
     if (!g_fg.ok || !s.device)
         return false;
+#ifndef PORPOISE_DESKTOP
+    if (g_fg.lsfg)
+        return false; /* Lossless Scaling's: one frame between two, already shown */
+#endif
     struct Ctx
     {
         Push screen;
@@ -1912,6 +2401,10 @@ void present_real()
     Draw draw;
     draw.quad = &screen;
     draw.view = g_fg.ip.frame_view();
+#ifndef PORPOISE_DESKTOP
+    if (g_fg.lsfg)
+        draw.view = lsfg_real_view();
+#endif
     draw.sampler = s.sampler_nearest;
     draw.layout = VK_IMAGE_LAYOUT_GENERAL;
     present_frame(kBlack, draw, nullptr, nullptr);
@@ -1919,6 +2412,10 @@ void present_real()
 
 void advance()
 {
+#ifndef PORPOISE_DESKTOP
+    if (g_fg.lsfg)
+        return; /* Record moved it on */
+#endif
     if (g_fg.ok)
         g_fg.ip.advance();
 }
@@ -1927,6 +2424,10 @@ bool gpu_time(double &mean_ms, double &max_ms, double &flow_ms, unsigned &count)
 {
     if (!g_fg.ok)
         return false;
+#ifndef PORPOISE_DESKTOP
+    if (g_fg.lsfg)
+        return false;
+#endif
     std::uint32_t n = 0;
     const bool got = g_fg.ip.take_gpu_time(mean_ms, max_ms, n, flow_ms);
     count = n;
@@ -1935,9 +2436,51 @@ bool gpu_time(double &mean_ms, double &max_ms, double &flow_ms, unsigned &count)
 
 std::uint64_t generated_total()
 {
+#ifndef PORPOISE_DESKTOP
+    if (g_fg.lsfg)
+        return g_fg.lsfg_backend.Generated();
+#endif
     return g_fg.ok ? g_fg.ip.interpolated() : 0;
 }
 } // namespace fg
+
+void set_lsfg(bool on, const std::string &folder)
+{
+#ifndef PORPOISE_DESKTOP
+    g_lsfg.wanted = on;
+    if (folder != g_lsfg.folder)
+    {
+        g_lsfg.folder = folder;
+        g_lsfg.probed = false; /* looked for again */
+        g_lsfg.modules.clear();
+    }
+    else if (on && g_lsfg.status != lsfg::LosslessStatus::Ok)
+        g_lsfg.probed = false; /* the file may have been copied there since */
+#else
+    (void)on;
+    (void)folder;
+#endif
+}
+
+std::string lsfg_status()
+{
+#ifndef PORPOISE_DESKTOP
+    if (!g_lsfg.wanted || g_fg.lsfg)
+        return "";
+    if (!g_lsfg.probed)
+        return "Starts with the next game.";
+    if (g_lsfg.status == lsfg::LosslessStatus::NotInstalled)
+        return "Lossless.dll isn't in " + g_lsfg.folder + ": Porpoise's own frame generation is used.";
+    if (g_lsfg.status != lsfg::LosslessStatus::Ok)
+        return std::string("Lossless.dll couldn't be used (") + lsfg::LosslessStatusText(g_lsfg.status) +
+               "): Porpoise's own frame generation is used.";
+    if (!g_lsfg.device_has)
+        return "The GPU didn't take what Lossless Scaling needs: Porpoise's own frame generation is used.";
+    return "";
+#else
+    return "";
+#endif
+}
 
 void set_prepass(void (*record)(VkCommandBuffer, void *), void *user)
 {
@@ -1980,6 +2523,7 @@ void close_device()
         return;
     fg_release();
     (void)vkDeviceWaitIdle(s.device);
+    smaa_release();
     for (std::uint32_t i = 0; i < s.image_count; ++i)
     {
         if (s.framebuffers[i])
@@ -2059,7 +2603,58 @@ extern "C" int __wrap_sceVideoOutOpen(int user, int bus, int index, const void *
 {
     const int handle = __real_sceVideoOutOpen(user, bus, index, parameter);
     if (handle >= 0)
+    {
         porpoise::vk::note_videoout(handle);
+        /* Refresh Rate: VRR: 119.88 Hz on the fresh handle, before the driver
+         * sets a flip rate or a buffer. The console offers it with the PS5 at
+         * 1440p or 4K on a 120 Hz TV; otherwise the output stays at 59.94. */
+        if (porpoise::vk::g_want_own_hfr.load())
+        {
+            const int offered = sceVideoOutIsOutputSupported(handle, 15, nullptr, nullptr, nullptr);
+            int taken = offered > 0 ? sceVideoOutConfigureOutput(handle, 15, nullptr, nullptr, nullptr) : -1;
+            long long period = 0;
+            if (taken == 0)
+            {
+                /* Taken, but is the TV at it? The median of six refreshes:
+                 * 8.3 ms at 120 Hz, VRR's slowest (17.5-26 ms) under VRR; a
+                 * TV that stayed at 60 Hz (16.7 ms) gets 59.94 back. */
+                long long gaps[6] = {};
+                bool waited = sceVideoOutWaitVblank(handle) == 0;
+                long long last = porpoise::vk::mono_ns();
+                for (long long &gap : gaps)
+                {
+                    if (!waited || sceVideoOutWaitVblank(handle) != 0)
+                    {
+                        waited = false;
+                        break;
+                    }
+                    const long long now = porpoise::vk::mono_ns();
+                    gap = now - last;
+                    last = now;
+                }
+                if (waited)
+                {
+                    std::sort(gaps, gaps + 6);
+                    period = (gaps[2] + gaps[3]) / 2;
+                }
+                if (period >= 15000000 && period < 17500000)
+                {
+                    sceVideoOutConfigureOutput(handle, 1, nullptr, nullptr, nullptr);
+                    taken = -2;
+                }
+            }
+            if (taken == 0)
+            {
+                porpoise::vk::g_own_hfr_handle.store(handle);
+                porpoise::vk::g_open_period_ns.store(period);
+            }
+            char line[160];
+            std::snprintf(line, sizeof line, "vk: 119.88 Hz %s (offered %d, configure %#x, a refresh %.2f ms)",
+                          taken == 0 ? "on" : taken == -2 ? "taken but the TV stayed at 60 Hz: 59.94 back" : "not taken",
+                          offered, unsigned(taken), period / 1e6);
+            ps5::debug::mark(line);
+        }
+    }
     return handle;
 }
 #endif

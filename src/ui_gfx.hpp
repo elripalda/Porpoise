@@ -41,6 +41,12 @@ struct Texture
     VkDeviceMemory staging_memory[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     void *staging_mapped[2] = {nullptr, nullptr};
     int pending = -1;
+    /* Its two strongest colours (a cover's, for the room Porpoise lights with
+     * them), 0..1 RGB: tone[0..2] the main one, tone[3..5] the other. */
+    float tone[6] = {0.10f, 0.30f, 0.60f, 0.30f, 0.20f, 0.60f};
+    /* The colour down its left and right edges, 0..1 RGB (a case's spine:
+     * the plastic's colour, when the case is coloured to match). */
+    float edge[3] = {1, 1, 1};
     /* Made by texture_file_async: its first copy goes in from staging[0]
      * (from no layout), and the staging buffer is let go after it. */
     bool fresh = false;
@@ -243,6 +249,13 @@ public:
     bool toned() const { return tone_; }
     /* Panels drawn plain (no liquid glass) while set: a screen, a sticker. */
     void set_solid(bool solid) { solid_ = solid; }
+    /* Thin glass's presence (0..1): fades a frosted panel in and out as a whole. */
+    void set_presence(float a) { presence_ = a < 0 ? 0 : a > 1 ? 1 : a; }
+    bool solid() const { return solid_; }
+    float frame_time() const { return time_; } /* the time begin() was given */
+    /* Small text drawn a little heavier (0 none; Gfx::text). */
+    void set_text_boost(float b) { text_boost_ = b; }
+    float target_width() const { return target_w_; } /* the picture's width, in pixels */
     Color tone(Color c) const;
 
     /* Where a picture was drawn: the largest place it took in the last
@@ -270,12 +283,27 @@ public:
      * a face button's ring is about two thirds of the cell). */
     void icon(Icon i, float cx, float cy, float size, Color c);
     bool has_icons() const { return icons_ != nullptr; }
+    /* The filled button icons (buttons-solid.png) instead of the outlined ones. */
+    void set_solid_icons(bool on) { solid_icons_ = on; }
+    /* The prompts as a Wii Remote's buttons (A, B, 1, +, -, and the Nunchuk's
+     * C and Z) while one works the menus; the rest stay the DualSense's. */
+    void set_wii_buttons(bool on) { wii_buttons_ = on; }
+    /* The Switch 2's GameCube controller works the menus: its buttons' names
+     * for the DualSense's (ui_app.cpp gc_menu_bits has the same pairs). */
+    void set_gc_buttons(bool on) { gc_buttons_ = on; }
+    bool gc_buttons() const { return gc_buttons_; }
+    bool wii_buttons() const { return wii_buttons_; }
+    void set_wii_sideways(bool on) { wii_sideways_ = on; } /* held sideways: 1, 2, A, B and B+1, B+2, B+- */
+    bool wii_sideways() const { return wii_sideways_; }
     /* Part of a texture: uv is u0 v0 u1 v1. */
     void image_part(Texture *t, float x, float y, float w, float h, const float uv[4], Color tint = {},
                     float radius = 0);
     /* A textured quad from four projected corners (top-left, top-right,
      * bottom-right, bottom-left); shape_w/h is the quad's own size before
      * projection, for rounded corners. reflection fades it out downward. */
+    /* 5.1: a game's keep case as a solid (shaders/ui.frag, K_CASE), drawn into rect (design pixels). */
+    void case3d(Texture *t, const float rect[4], float cx, float cy, float mm, float half_w_mm, float half_d_mm, float yaw,
+                float eye_x, float eye_y, float focal, int flags, Color shell, float lit, const float *uv_rect);
     void quad3d(Texture *t, const Corner c[4], float shape_w, float shape_h, Color tint, float radius,
                 bool reflection, bool flip_v, const float *uv_rect = nullptr /* u0 v0 u1 v1 */);
     void panel3d(const Corner c[4], float shape_w, float shape_h, float margin, Color fill, float bottom_mul,
@@ -390,6 +418,10 @@ private:
     Texture *white_ = nullptr;
     Texture *atlas_ = nullptr;
     Texture *icons_ = nullptr;
+    Texture *icons_solid_ = nullptr; /* buttons-solid.png: the Porpoise look's */
+    bool solid_icons_ = false;
+    float presence_ = 1.0f;
+    bool wii_buttons_ = false, wii_sideways_ = false, gc_buttons_ = false;
     Texture *brand_mask_ = nullptr;
     std::vector<Texture *> textures_;
     /* Freed, waiting for the GPU: the UI frame and the present (record())
@@ -434,7 +466,16 @@ private:
     unsigned slot_ = 0;
     float target_w_ = 1920, target_h_ = 1080;
     float time_ = 0, dim_ = 0;
+    float text_boost_ = 0;
     float layer_dx_ = 0, layer_dy_ = 0, layer_fade_ = 1;
+
+  public:
+    /* The layer as it is set: so a part of a screen can move within the screen's own. */
+    float layer_dx() const { return layer_dx_; }
+    float layer_dy() const { return layer_dy_; }
+    float layer_fade() const { return layer_fade_; }
+
+  private:
     Texture *watch_tex_ = nullptr;
     float watch_cur_[4] = {0, 0, 0, 0}, watch_last_[4] = {0, 0, 0, 0}; /* x y w h */
     void note_watched(Texture *t, float x0, float y0, float x1, float y1)
@@ -453,6 +494,10 @@ private:
     std::vector<Vertex> vertices_;
     std::vector<Batch> batches_;
     bool overflowed_ = false;
+public:
+    std::size_t quads() const { return vertices_.size() / 6; } /* drawn so far this frame */
+    bool overflowed() const { return overflowed_; }
+private:
 
 #define PORPOISE_UI_VK_FUNCS(X)                                                                  \
     X(vkCreateBuffer) X(vkDestroyBuffer) X(vkGetBufferMemoryRequirements) X(vkAllocateMemory)    \

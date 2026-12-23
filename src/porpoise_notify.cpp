@@ -21,6 +21,7 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <functional>
 #include <fcntl.h>
 #include <mutex>
 #include <netinet/in.h>
@@ -71,6 +72,7 @@ struct Toast
     std::string message, sub, icon;
     Sound sound = Sound::Default;
     bool trophy = false;
+    std::function<void()> fallback; /* run instead of the plain notification when rich fails */
 };
 
 struct Shared
@@ -292,6 +294,12 @@ void send(const Toast &t)
     }
 #endif
     g_rich_state = 0;
+    if (t.fallback)
+    {
+        ps5::debug::mark("notify: rich unavailable, drawn by Porpoise");
+        t.fallback();
+        return;
+    }
     ps5::debug::mark_value("notify: rich unavailable, plain", send_kernel(t.message + (t.sub.empty() ? "" : "\n" + t.sub)));
 }
 
@@ -316,7 +324,10 @@ void *worker(void *)
         if (t.rich)
         {
             auto when = hold;
-            if (last_rich.time_since_epoch().count() != 0 && last_rich + kGap > when)
+            /* (the console's own popups need a moment between them; ones Porpoise draws itself,
+             * where the console's don't work, queue there and needn't wait for each other here) */
+            const bool own = g_rich_state == 0 && t.fallback;
+            if (!own && last_rich.time_since_epoch().count() != 0 && last_rich + kGap > when)
                 when = last_rich + kGap;
             if (when > std::chrono::steady_clock::now())
                 std::this_thread::sleep_until(when);
@@ -364,6 +375,20 @@ void rich(const std::string &message, const std::string &sub, const std::string 
     t.icon = icon.rfind("https://", 0) == 0 || icon.rfind("/data/", 0) == 0 ? icon : std::string();
     t.sound = sound;
     t.trophy = trophy;
+    queue(std::move(t));
+}
+
+void rich_or(const std::string &message, const std::string &sub, const std::string &icon, Sound sound, bool trophy,
+             std::function<void()> fallback)
+{
+    Toast t;
+    t.rich = true;
+    t.message = message;
+    t.sub = sub;
+    t.icon = icon.rfind("https://", 0) == 0 || icon.rfind("/data/", 0) == 0 ? icon : std::string();
+    t.sound = sound;
+    t.trophy = trophy;
+    t.fallback = std::move(fallback);
     queue(std::move(t));
 }
 
