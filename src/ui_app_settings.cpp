@@ -621,7 +621,8 @@ void App::add_game_rows(Settings &t, bool per_game)
         rows_.push_back(r);
     }
 #endif
-#ifndef PORPOISE_DESKTOP
+#if !defined(PORPOISE_DESKTOP) || defined(PORPOISE_ANDROID)
+    /* (Android: Porpoise's own frame generation runs on the phone's GPU too.) */
     toggle("frame_gen", "Frame Generation (beta)",
            "Makes a frame between each two of the game's: a 30 fps game is shown at 60, and at 120 Hz (see "
            "Display) a 60 fps game at 120. Adds a little lag and can smear fast motion. Needs V-Sync, or Refresh Rate set to VRR.",
@@ -631,6 +632,8 @@ void App::add_game_rows(Settings &t, bool per_game)
            "fills in the rest, for a steady 60. For games that swing between 30 and 60. The game still runs at full "
            "speed, but this doesn't make a slow game faster. Leave it off for games that hold 60.",
            &t.fg_steady30);
+#endif
+#ifndef PORPOISE_DESKTOP
     choice("fg_method", "Frame Generation Method",
            "Porpoise: Porpoise's own frame generation (AMD FSR 3's optical flow). Lossless Scaling: the frame "
            "generation from Lossless Scaling on PC, ported by swordpdf. Copy Lossless.dll from your own Lossless "
@@ -654,6 +657,8 @@ void App::add_game_rows(Settings &t, bool per_game)
         r.action = kRowImportLossless;
         rows_.push_back(r);
     }
+#endif
+#if !defined(PORPOISE_DESKTOP) || defined(PORPOISE_ANDROID)
     choice("fg_flow", "Frame Generation Quality",
            "How closely Frame Generation follows motion. Best looks at every pixel. Fast looks at half as many, which "
            "costs the GPU much less and is hard to tell apart at 4K. Auto: Fast above 1440p, Best below; Best always on a PS5 Pro.",
@@ -2277,6 +2282,48 @@ void App::set_own_count()
 
 void App::consolidate_rows(bool per_game)
 {
+#ifdef PORPOISE_ANDROID
+    /* Android: no PS5 to tell apart, no PlayStation Move, PS3 Eye, DolphinBar
+     * or DualSense microphone on a phone. */
+    {
+        /* (5.1: and none of the ways of connecting a Wii controller to a
+         * PS5: real Remotes, the phone as a Remote, a USB Bluetooth adapter,
+         * the Controller Hub; nor the DualSense's light bar, trigger effects
+         * and speaker, the updater's versions, the sandbox.) A controller on
+         * Android is whatever is paired with the phone. */
+        static const char *const kNotHere[] = {
+            "ps5_model", "wii_move", "move_color", "ps3_eye", "wii_source", "real_wiimote_speaker", "microphone",
+            "wii_grip", "fg_method", "bt_adapter", "phone_pointer", "trigger_feel", "light_1", "light_2", "light_3",
+            "light_4", "wiimote_speaker", "stay_sandboxed", "sandbox_notice", "beta_updates", "version_pick",
+            "move_pick", "wii_preset", "wii_setup_ask", "own_cores"};
+        rows_.erase(std::remove_if(rows_.begin(), rows_.end(),
+                                   [](const SettingRow &r) {
+                                       for (const char *k : kNotHere)
+                                           if (r.key == k)
+                                               return true;
+                                       if (r.action == kRowWiiSetup || r.action == kRowWiiGuide ||
+                                           r.action == kRowPickVersion || r.action == kRowImportLossless || r.action == kRowUpdate ||
+                                           r.action == kRowMoveData)
+                                           return true;
+                                       /* Controllers & Accessories: only the live test, not the
+                                        * PS5's devices (DolphinBar, Remotes, adapters) or phones */
+                                       if (r.action == kRowControllers && r.folder != 1)
+                                           return true;
+                                       return false;
+                                   }),
+                    rows_.end());
+        /* A heading left with nothing under it goes too. */
+        for (std::size_t i = 0; i < rows_.size();)
+        {
+            const bool empty = rows_[i].header &&
+                               (i + 1 >= rows_.size() || rows_[i + 1].header || rows_[i + 1].section != rows_[i].section);
+            if (empty)
+                rows_.erase(rows_.begin() + std::ptrdiff_t(i));
+            else
+                ++i;
+        }
+    }
+#endif
     /* 4.5: fewer tabs, each with its parts under small headings (what were
      * sections of their own), and every setting shown: no Show All Settings. */
     struct TabParts
@@ -3592,6 +3639,10 @@ void App::draw_settings()
             if (a <= 0.01f)
                 continue;
             const bool here = r.section == current;
+#ifdef PORPOISE_ANDROID
+            if (a > 0.5f)
+                th_hit(rx + 14, y, rw - 28, item_h, kThRail, k - 1);
+#endif
             const Font f = here ? Font::Bold : Font::SemiBold;
             const float size = ts(29);
             g.text_mid(f, size, rx + 46, y + item_h * 0.5f, with_alpha(here ? kWhite : kSoft, a), Align::Left,
@@ -3622,7 +3673,7 @@ void App::draw_settings()
     }
     std::string subtitle = tr("Changes apply the next time a game starts");
     if (current == "About")
-        subtitle = tr("Porpoise for PS5") + " \xE2\x80\xA2 " + tr("created by @elripalda") + " \xE2\x80\xA2 ripalda.dev";
+        subtitle = tr(kPlatformTitle) + " \xE2\x80\xA2 " + tr("created by @elripalda") + " \xE2\x80\xA2 ripalda.dev";
     else if (current == "Games")
         subtitle = tr("Your games, their covers, and where Porpoise keeps things");
     else if (current == "Video and Graphics" && !game)
@@ -3714,6 +3765,9 @@ void App::draw_settings()
                 y += row_h;
                 continue;
             }
+#ifdef PORPOISE_ANDROID
+            th_hit(row_x, y, row_w, row_h, kThRow, i);
+#endif
             if (waiting)
                 g.panel(row_x + 8, cy - 7, 14, 14, kPending, 1, 7); /* changed, not applied yet */
             if (on)

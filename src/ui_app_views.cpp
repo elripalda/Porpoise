@@ -246,6 +246,7 @@ void App::draw_wheel(double time)
  * room. */
 void App::draw_disc(Game *game, float cx, float cy, float d, float spin, float yaw, float alpha, bool focused)
 {
+    const Gfx::Whole whole(*g_, cx, cy); /* one thing, on a screen of any shape (Gfx::set_fill) */
     Gfx &g = *g_;
     auto corners = [&](float size, Corner out[4]) {
         const float h = size * 0.5f;
@@ -503,6 +504,7 @@ void App::draw_case_model(Game &game, float cx, float cy, float w, float h, floa
 void App::draw_box3d(Game &game, float cx, float cy, float w, float h, float depth, float yaw, float alpha,
                      bool load_art, bool spine_only)
 {
+    const Gfx::Whole whole(*g_, cx, cy); /* one thing, on a screen of any shape (Gfx::set_fill) */
     if (settings_->case_style == 0 && !spine_only)
     {
         draw_case_model(game, cx, cy, w, h, depth, yaw, alpha, load_art);

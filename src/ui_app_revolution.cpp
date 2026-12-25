@@ -510,10 +510,14 @@ App::Action App::update_rev_details(bool left, bool right, bool up, bool down, d
         else if (f == kRdSecond)
         {
             sfx(Sound::MenuScroll);
+#ifdef PORPOISE_ANDROID
+            open_game_settings(game); /* (no Controller Hub on a phone) */
+#else
             if (game.platform == "Wii")
                 open_wii_setup(&game, false, "");
             else
                 open_game_settings(game);
+#endif
         }
         else if (f == kRdPrev)
             go(-1);

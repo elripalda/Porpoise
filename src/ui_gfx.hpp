@@ -218,6 +218,58 @@ public:
     /* A frame: begin, draw, then record() into the render pass that is open
      * on cmd. Target size is the framebuffer in pixels. */
     void begin(unsigned slot, float target_w, float target_h, float time, float dim, bool reduced_motion);
+    /* The design area's place in the frame, for frames wider (or taller) than
+     * 16:9: begin() is given its size, this its corner. */
+    void set_origin(float x, float y)
+    {
+        origin_x_ = x;
+        origin_y_ = y;
+    }
+    /* The whole frame's size, when the design area is only part of it: what
+     * is drawn outside the design area (design x < 0 or > 1920: the touch
+     * controls at a wide phone's edges) still shows. 0: the design area's. */
+    void set_window(float w, float h)
+    {
+        win_w_ = w;
+        win_h_ = h;
+    }
+    /* A screen wider or taller than 16:9 (Android: phones, tablets, an
+     * unfolded foldable): the design is laid out over all of it. Places
+     * spread to the screen's shape; panels and glass grow with them, while
+     * text, icons, covers and pictures keep their own shape, each moved as a
+     * whole. Off: the design keeps its 16:9 in the middle. */
+    void set_fill(bool on) { fill_ = on; }
+    bool filling() const { return fill_ && win_w_ > 0 && win_h_ > 0; }
+    /* Several quads that are one thing (a game case, a disc): moved together,
+     * about this place in the design. Text is its own group. */
+    void group(float x, float y)
+    {
+        if (group_depth_++ == 0)
+        {
+            group_x_ = x;
+            group_y_ = y;
+        }
+    }
+    void end_group()
+    {
+        if (group_depth_ > 0)
+            --group_depth_;
+    }
+    /* group() for as long as this lives. */
+    struct Whole
+    {
+        Gfx &g;
+        Whole(Gfx &gfx, float x, float y) : g(gfx) { g.group(x, y); }
+        ~Whole() { g.end_group(); }
+        Whole(const Whole &) = delete;
+        Whole &operator=(const Whole &) = delete;
+    };
+    float origin_x() const { return origin_x_; }
+    float origin_y() const { return origin_y_; }
+    float target_w() const { return target_w_; }
+    float target_h() const { return target_h_; }
+    float window_w() const { return win_w_ > 0 ? win_w_ : target_w_; }
+    float window_h() const { return win_h_ > 0 ? win_h_ : target_h_; }
     /* Into the present's own slot when given (3.1: frame generation can
      * present twice for one frame of the menus, each its own buffer). */
     void record(VkCommandBuffer cmd, int slot = -1);
@@ -287,6 +339,10 @@ public:
     void set_solid_icons(bool on) { solid_icons_ = on; }
     /* The prompts as a Wii Remote's buttons (A, B, 1, +, -, and the Nunchuk's
      * C and Z) while one works the menus; the rest stay the DualSense's. */
+    /* Which controller's names the face buttons get: 0 the DualSense's
+     * shapes, 1 Xbox (A B X Y, LB RB LT RT), 2 Nintendo (B A Y X, L R ZL ZR). */
+    void set_pad_style(int style) { pad_style_ = style; }
+    int pad_style() const { return pad_style_; }
     void set_wii_buttons(bool on) { wii_buttons_ = on; }
     /* The Switch 2's GameCube controller works the menus: its buttons' names
      * for the DualSense's (ui_app.cpp gc_menu_bits has the same pairs). */
@@ -422,6 +478,7 @@ private:
     bool solid_icons_ = false;
     float presence_ = 1.0f;
     bool wii_buttons_ = false, wii_sideways_ = false, gc_buttons_ = false;
+    int pad_style_ = 0;
     Texture *brand_mask_ = nullptr;
     std::vector<Texture *> textures_;
     /* Freed, waiting for the GPU: the UI frame and the present (record())
@@ -465,6 +522,11 @@ private:
 
     unsigned slot_ = 0;
     float target_w_ = 1920, target_h_ = 1080;
+    float win_w_ = 0, win_h_ = 0;
+    bool fill_ = false;
+    int group_depth_ = 0;
+    float group_x_ = 0, group_y_ = 0;
+    float origin_x_ = 0, origin_y_ = 0; /* where the design area starts in the frame (Android: wider screens) */
     float time_ = 0, dim_ = 0;
     float text_boost_ = 0;
     float layer_dx_ = 0, layer_dy_ = 0, layer_fade_ = 1;

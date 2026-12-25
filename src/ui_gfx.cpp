@@ -366,7 +366,7 @@ bool Gfx::create_pipeline()
     if (vkCreateDescriptorSetLayout_(device_, &dsl, nullptr, &set_layout_) != VK_SUCCESS)
         return false;
 
-    VkPushConstantRange range{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64};
+    VkPushConstantRange range{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 80};
     VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pl.setLayoutCount = 1;
     pl.pSetLayouts = &set_layout_;
@@ -1830,8 +1830,17 @@ void Gfx::begin(unsigned slot, float target_w, float target_h, float time, float
 
 void Gfx::to_clip(const Corner &c, float out[4]) const
 {
-    out[0] = (c.x / kDesignW * 2.0f - 1.0f) * c.w;
-    out[1] = (c.y / kDesignH * 2.0f - 1.0f) * c.w;
+    if (win_w_ > 0 && win_h_ > 0)
+    {
+        /* The design area inside a larger frame (set_window). */
+        out[0] = ((origin_x_ + c.x / kDesignW * target_w_) / win_w_ * 2.0f - 1.0f) * c.w;
+        out[1] = ((origin_y_ + c.y / kDesignH * target_h_) / win_h_ * 2.0f - 1.0f) * c.w;
+    }
+    else
+    {
+        out[0] = (c.x / kDesignW * 2.0f - 1.0f) * c.w;
+        out[1] = (c.y / kDesignH * 2.0f - 1.0f) * c.w;
+    }
     out[2] = 0.0f;
     out[3] = c.w;
 }
@@ -1854,6 +1863,61 @@ void Gfx::push(Texture *t, const Vertex v[4])
     if (batches_.empty() || batches_.back().set != set)
         batches_.push_back({set, std::uint32_t(vertices_.size()), 0});
     static const int order[6] = {0, 1, 2, 0, 2, 3};
+    Vertex filled[4];
+    bool spread = false;
+    if (filling() && target_w_ > 0 && target_h_ > 0)
+    {
+        /* The design over the whole screen (set_fill). In the design's own
+         * clip space (-1..1 over its 16:9), a place goes to the same place in
+         * the screen's; what keeps its shape is drawn there at its own size. */
+        const float fx = target_w_ / win_w_, fy = target_h_ / win_h_;
+        const int kind = int(v[0].p0[0] + 0.5f);
+        if ((fx < 0.999f || fy < 0.999f) && kind != K_BACKGROUND)
+        {
+            float nx[4], ny[4], min_x = 1e9f, max_x = -1e9f, min_y = 1e9f, max_y = -1e9f, cx = 0, cy = 0;
+            for (int i = 0; i < 4; ++i)
+            {
+                const float w = std::fabs(v[i].pos[3]) > 1e-6f ? v[i].pos[3] : 1.0f;
+                nx[i] = v[i].pos[0] / w / fx;
+                ny[i] = v[i].pos[1] / w / fy;
+                min_x = std::min(min_x, nx[i]), max_x = std::max(max_x, nx[i]);
+                min_y = std::min(min_y, ny[i]), max_y = std::max(max_y, ny[i]);
+                cx += nx[i] * 0.25f, cy += ny[i] * 0.25f;
+            }
+            const bool area = kind == K_PANEL || kind == K_GLASS || kind == K_FX;
+            const float px = target_w_ / kDesignW;
+            /* A small panel is a dot, a knob, a badge: it keeps its shape. */
+            const bool small = area && px > 0 && v[0].p1[2] / px < 84.0f && v[0].p1[3] / px < 84.0f;
+            bool sx = area ? !small : false, sy = area ? !small : false;
+            if (max_x - min_x >= 1.8f)
+                sx = true; /* across the whole design: across the whole screen */
+            if (max_y - min_y >= 1.8f)
+                sy = true;
+            if (group_depth_ > 0)
+            {
+                cx = group_x_ / (kDesignW * 0.5f) - 1.0f;
+                cy = group_y_ / (kDesignH * 0.5f) - 1.0f;
+                sx = sy = false; /* every part of it, its glass too */
+            }
+            for (int i = 0; i < 4; ++i)
+            {
+                filled[i] = v[i];
+                const float w = std::fabs(v[i].pos[3]) > 1e-6f ? v[i].pos[3] : 1.0f;
+                filled[i].pos[0] = (sx ? nx[i] : cx + (nx[i] - cx) * fx) * w;
+                filled[i].pos[1] = (sy ? ny[i] : cy + (ny[i] - cy) * fy) * w;
+                if (area)
+                {
+                    /* Its shape in real pixels: corners stay round. */
+                    if (sx)
+                        filled[i].p1[0] /= fx, filled[i].p1[2] /= fx;
+                    if (sy)
+                        filled[i].p1[1] /= fy, filled[i].p1[3] /= fy;
+                }
+            }
+            v = filled;
+            spread = true;
+        }
+    }
     const float fade = layer_fade_ * intro_fade_, dy = layer_dy_ + intro_dy_;
     const float scale = look_.content_scale;
     const bool layered = layer_dx_ != 0 || dy != 0 || fade < 1 || scale != 1;
@@ -1866,8 +1930,8 @@ void Gfx::push(Texture *t, const Vertex v[4])
         Vertex &o = vertices_.back();
         o.pos[0] *= scale; /* clip space: about the middle of the screen */
         o.pos[1] *= scale;
-        o.pos[0] += layer_dx_ * 2.0f / kDesignW * o.pos[3];
-        o.pos[1] += dy * 2.0f / kDesignH * o.pos[3];
+        o.pos[0] += layer_dx_ * 2.0f / kDesignW * (spread ? 1.0f : target_w_ / window_w()) * o.pos[3];
+        o.pos[1] += dy * 2.0f / kDesignH * (spread ? 1.0f : target_h_ / window_h()) * o.pos[3];
         if (int(o.p0[0] + 0.5f) == K_GLASS)
             o.p2[3] *= fade;
         else if (kind == K_PANEL)
@@ -1976,8 +2040,21 @@ void Gfx::background(float alpha)
 {
     Vertex v[4]{};
     float pos[4][4];
-    corners_flat(0, 0, kDesignW, kDesignH, pos);
-    const float local[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+    /* The design area, or the whole window round it (set_window): the room
+     * goes on to the screen's edges, past a 16:9 box. */
+    float x0 = 0, y0 = 0, x1 = kDesignW, y1 = kDesignH;
+    if (win_w_ > 0 && win_h_ > 0 && target_w_ > 0 && target_h_ > 0)
+    {
+        x0 = -origin_x_ * kDesignW / target_w_;
+        x1 = (win_w_ - origin_x_) * kDesignW / target_w_;
+        y0 = -origin_y_ * kDesignH / target_h_;
+        y1 = (win_h_ - origin_y_) * kDesignH / target_h_;
+    }
+    corners_flat(x0, y0, x1 - x0, y1 - y0, pos);
+    const float local[4][2] = {{x0 / kDesignW, y0 / kDesignH},
+                               {x1 / kDesignW, y0 / kDesignH},
+                               {x1 / kDesignW, y1 / kDesignH},
+                               {x0 / kDesignW, y1 / kDesignH}};
     for (int i = 0; i < 4; ++i)
     {
         std::memcpy(v[i].pos, pos[i], sizeof pos[i]);
@@ -2125,10 +2202,33 @@ void Gfx::glyph(Glyph g, float cx, float cy, float size, Color c, float rotation
 {
     /* A Wii Remote works the menus: its button for the DualSense's, as a ring
      * with its name (ui_app.cpp wii_menu_bits has the same pairs). */
-    if (wii_buttons_ || gc_buttons_)
+    if (wii_buttons_ || gc_buttons_ || pad_style_ != 0)
     {
         const char *label = nullptr;
-        if (gc_buttons_)
+        if (!wii_buttons_ && !gc_buttons_)
+        {
+            /* An Xbox-style or Nintendo controller: its own names, where
+             * each button is (positions are what count: Cross is the bottom one). */
+            const bool n = pad_style_ == 2;
+            switch (g)
+            {
+            case Glyph::Cross: label = n ? "B" : "A"; break;
+            case Glyph::Circle: label = n ? "A" : "B"; break;
+            case Glyph::Square: label = n ? "Y" : "X"; break;
+            case Glyph::Triangle: label = n ? "X" : "Y"; break;
+            case Glyph::Options: label = n ? "+" : "MENU"; break;
+            case Glyph::TouchPad:
+            case Glyph::Create: label = n ? "-" : "VIEW"; break;
+            case Glyph::L1: label = n ? "L" : "LB"; break;
+            case Glyph::R1: label = n ? "R" : "RB"; break;
+            case Glyph::L2: label = n ? "ZL" : "LT"; break;
+            case Glyph::R2: label = n ? "ZR" : "RT"; break;
+            case Glyph::L3: label = "LS"; break;
+            case Glyph::R3: label = "RS"; break;
+            default: break;
+            }
+        }
+        else if (gc_buttons_)
             switch (g)
             {
             case Glyph::Cross: label = "A"; break;
@@ -2155,7 +2255,7 @@ void Gfx::glyph(Glyph g, float cx, float cy, float size, Color c, float rotation
             case Glyph::R2: label = "B+2"; break;
             default: break;
             }
-        if (!label && !gc_buttons_)
+        if (!label && wii_buttons_)
         switch (g)
         {
         case Glyph::Cross: label = "A"; break;
@@ -2486,6 +2586,9 @@ float Gfx::text(Font font, float size, float x, float y, Color c, Align a, const
     const FontData &f = face(font);
     const float k = size / kBase;
     const float width = measure(font, size, s, spacing);
+    /* One thing on a screen that isn't 16:9 (set_fill): it stays whole,
+     * where it's anchored. */
+    const Whole whole(*this, x, y + size * 0.5f);
     if (a == Align::Center)
         x -= width * 0.5f;
     else if (a == Align::Right)
@@ -2591,15 +2694,22 @@ void Gfx::record(VkCommandBuffer cmd, int slot)
      * another present of the same frame reads stay as they are. */
     const unsigned at = slot >= 0 && unsigned(slot) < std::max<unsigned>(init_.slots, 1) ? unsigned(slot) : slot_;
     std::memcpy(vmaps_[at], vertices_.data(), vertices_.size() * sizeof(Vertex));
-    VkViewport viewport{0, 0, target_w_, target_h_, 0, 1};
-    VkRect2D scissor{{0, 0}, {std::uint32_t(target_w_), std::uint32_t(target_h_)}};
+    const bool framed = win_w_ > 0 && win_h_ > 0;
+    VkViewport viewport{origin_x_, origin_y_, target_w_, target_h_, 0, 1};
+    VkRect2D scissor{{std::int32_t(origin_x_), std::int32_t(origin_y_)}, {std::uint32_t(target_w_), std::uint32_t(target_h_)}};
+    if (framed)
+    {
+        /* The whole frame: to_clip places the design area inside it. */
+        viewport = {0, 0, win_w_, win_h_, 0, 1};
+        scissor = {{0, 0}, {std::uint32_t(win_w_), std::uint32_t(win_h_)}};
+    }
     vkCmdSetViewport_(cmd, 0, 1, &viewport);
     vkCmdSetScissor_(cmd, 0, 1, &scissor);
     vkCmdBindPipeline_(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     const VkDeviceSize offset = 0;
     vkCmdBindVertexBuffers_(cmd, 0, 1, &vbufs_[at], &offset);
     const Look &L = look_;
-    const float push_data[16] = {target_w_,
+    const float push_data[20] = {target_w_,
                                  target_h_,
                                  time_,
                                  dim_,
@@ -2615,7 +2725,11 @@ void Gfx::record(VkCommandBuffer cmd, int slot)
                                  L.light1.g,
                                  L.light1.b,
                                  /* (flat 1; else calm 0..1 as 0..0.5) */
-                                 L.flat ? 1.0f : std::clamp(L.calm, 0.0f, 1.0f) * 0.5f};
+                                 L.flat ? 1.0f : std::clamp(L.calm, 0.0f, 1.0f) * 0.5f,
+                                 origin_x_,
+                                 origin_y_,
+                                 0.0f,
+                                 0.0f};
     vkCmdPushConstants_(cmd, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push_data, push_data);
     for (const Batch &b : batches_)
     {

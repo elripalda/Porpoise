@@ -281,7 +281,11 @@ std::vector<Row> rows_for(int tab, Settings &p, bool wii = false, const Patches 
                          {"Off", "On"}});
         }
         r.push_back({Kind::Bool, "dsp_accurate", "Accurate Audio", nullptr, &p.dsp_accurate, 0, {"Off", "On"}, true});
+#ifndef PORPOISE_ANDROID /* (the DualSense's speaker) */
         if (wii)
+#else
+        if (false)
+#endif
             r.push_back({Kind::Int, "wiimote_speaker", "Wii Remote Speaker", &p.wiimote_speaker, nullptr, 0,
                          {"Off", "TV", "Controller"}});
         break;
@@ -291,7 +295,9 @@ std::vector<Row> rows_for(int tab, Settings &p, bool wii = false, const Patches 
         {
             /* A GameCube controller in a Wii game: the GameCube's buttons, no
              * pointer or motion. */
+#ifndef PORPOISE_ANDROID
             r.push_back({Kind::Customize, "wii_setup", "Controller Hub"});
+#endif
             wii = false; /* then the GameCube's rows */
         }
         if (!wii)
@@ -314,18 +320,29 @@ std::vector<Row> rows_for(int tab, Settings &p, bool wii = false, const Patches 
         if (wii)
         {
             /* The Wii Remote: put right while playing. */
+#ifdef PORPOISE_ANDROID
+            /* Android: the controller in the phone's hands plays the Wii
+             * Remote; which Wii controller it is, here. */
+            r.push_back({Kind::Int, "wii_controller", "Wii Controller", &p.wii_controller, nullptr, 0,
+                         {"Remote + Nunchuk", "Remote", "Remote Sideways", "Classic Controller", "Two Controllers",
+                          "GameCube Controller"}});
+            r.push_back({Kind::Customize, "wii_recal", "Recalibrate the Pointer"});
+#else
             r.push_back({Kind::Int, "wii_source", "Wii Remotes", &p.wii_source, nullptr, 0,
                          {"DualSense", "Real Wii Remotes (DolphinBar)"}});
             r.push_back({Kind::Bool, "real_wiimote_speaker", "Real Wii Remote Speakers", nullptr,
                          &p.real_wiimote_speaker, 0, {"Off", "On"}});
             r.push_back({Kind::Customize, "wii_recal", "Recalibrate the Pointer"});
             r.push_back({Kind::Customize, "wii_setup", "Controller Hub"}); /* (the Wii controls: all in the hub) */
+#endif
         }
         r.push_back({Kind::Bool, "rumble", "Vibration", nullptr, &p.rumble, 0, {"Off", "On"}});
         r.push_back({Kind::Int, "turbo", "Turbo Button", &p.turbo, nullptr, 0, kTurboValues});
         r.push_back({Kind::Int, "quick_slot", "Quick Save Buttons", &p.quick_slot, nullptr, 0, kQuickSlotValues});
+#ifndef PORPOISE_ANDROID /* (the DualSense's trigger effects) */
         if (!wii) /* the GameCube's L and R (also the GameCube controller in a Wii game) */
             r.push_back({Kind::Int, "trigger_feel", "Trigger Click", &p.trigger_feel, nullptr, 0, kTriggerFeelValues});
+#endif
         break;
     case kTabPatches:
         r.push_back({Kind::Info, "ws_status", "Widescreen"});
@@ -793,6 +810,9 @@ int App::update_game_menu(const Input &in, double dt)
     if (!menu_play_)
         return 1;
 
+#ifdef PORPOISE_ANDROID
+    touch_frame(); /* its hints and any buttons drawn: tappable here too */
+#endif
     /* The Move's pointer: point at a row and pull T; T held and swept up or
      * down goes along the rows; its Start held again closes the menu. */
     mp_frame(held_, !map_in_game_ && !ws_in_game_ && menu_busy_.kind == MenuRequest::None && !menu_slots_mode_ &&

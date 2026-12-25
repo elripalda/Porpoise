@@ -69,6 +69,11 @@ struct Settings
     int case_style = 0;   /* 5.1: game cases, 0 Realistic (a modeled keep case), 1 Classic */
     int fps_position = 0; /* 5.1: the counter's place: top left, center, right, then the bottom's */
     int fps_overlay = 0; /* the FPS counter: 0 off, 1 on, 2 advanced (5.1; it was a switch) */
+    /* Android: the on-screen controls (porpoise_touchctl): shown, their size
+     * (percent) and how solid they are (percent). */
+    bool touch_controls = true;
+    int touch_size = 100;
+    int touch_opacity = 80;
     int output_res = 0;           /* the picture sent to the TV: 0 the PS5's own, 1 1080p, 2 1440p, 3 4K (next start) */
     int refresh_mode = 0;         /* 0 fixed 120 Hz (the PS5's VRR off for Porpoise), 1 VRR (next start) */
     bool vsync = true;            /* frames on the TV's own vblank (porpoise_pacer); off: Porpoise's timer */

@@ -42,6 +42,10 @@
 
 #include "porpoise_jailbreak.hpp"
 #include "trace.hpp"
+#ifdef __ANDROID__
+#include "porpoise_android.hpp"
+#include "porpoise_touchctl.hpp"
+#endif
 
 namespace
 {
@@ -51,10 +55,79 @@ std::atomic<bool> g_resized{false};
 bool g_in_game = false;
 /* Keys pressed since the last read, so a tap shorter than a frame still counts. */
 bool g_tapped[SDL_SCANCODE_COUNT] = {};
+/* Android: a controller's buttons that arrive as keyboard keys (many Bluetooth
+ * pads, and keys sent over adb), by Android key code: held, and pressed since
+ * the last read (a press quicker than a frame still counts). */
+bool g_raw_down[128] = {};
+bool g_raw_tapped[128] = {};
+/* A finger that went down and up between two frames: the next frame still
+ * sees it down once, so the screens see a tap however quick it was. */
+int g_quick_down = 0;
+bool g_touch_seen = false; /* touch() has said this finger is down */
+float g_quick_x = 0, g_quick_y = 0;
 bool g_fullscreen = false;
 std::string g_base;
 
+/* ---- The touchscreen ---------------------------------------------------------------------- */
+
+struct Finger
+{
+    SDL_FingerID id = 0;
+    float x = 0, y = 0; /* pixels */
+};
+std::vector<Finger> g_fingers;
+porpoise::platform::Touch g_touch;
+SDL_FingerID g_first = 0;
+Uint64 g_first_down_ns = 0;
+bool g_tap = false;
+float g_tap_x = 0, g_tap_y = 0;
+Uint64 g_tap_ns = 0;
+std::atomic<bool> g_surface_lost{false};
+#ifdef __ANDROID__
+std::atomic<int> g_pad_style{1}; /* (before any controller: the touchscreen's) */
+#else
+std::atomic<int> g_pad_style{0};
+#endif
+
+int style_of(SDL_Gamepad *pad)
+{
+    switch (SDL_GetGamepadType(pad))
+    {
+    case SDL_GAMEPAD_TYPE_PS3:
+    case SDL_GAMEPAD_TYPE_PS4:
+    case SDL_GAMEPAD_TYPE_PS5:
+        return 0;
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
+        return 2;
+    default:
+        return 1;
+    }
+}
+std::mutex g_touch_mutex;
+
+/* Pixels to the launcher's design space (its 16:9 area of the window). */
+void to_design(float px, float py, float &x, float &y)
+{
+#ifdef PORPOISE_ANDROID
+    /* The design is laid out over the whole screen (Gfx::set_fill). */
+    int ww = 0, wh = 0;
+    if (g_window)
+        SDL_GetWindowSizeInPixels(g_window, &ww, &wh);
+    x = ww > 0 ? px * 1920.0f / float(ww) : 0;
+    y = wh > 0 ? py * 1080.0f / float(wh) : 0;
+#else
+    float ax, ay, aw, ah;
+    porpoise::platform::design_area(ax, ay, aw, ah);
+    x = aw > 0 ? (px - ax) * 1920.0f / aw : 0;
+    y = ah > 0 ? (py - ay) * 1080.0f / ah : 0;
+#endif
+}
+
 /* ---- Controllers ------------------------------------------------------------------------- */
+
 
 /* The console's pad sample (porpoise_pad.cpp), 120 bytes. */
 struct PadSample
@@ -80,6 +153,71 @@ struct PadSample
     std::uint8_t connected_count;
     std::uint8_t remaining[15];
 };
+
+#ifdef __ANDROID__
+/* The phone's own gyro and accelerometer: player 1's motion when the
+ * controller in use has none (or there's no controller), so a Wii game's
+ * pointer aims by tilting the phone. Turned to the screen's way up, then to
+ * the console's axes (x right, y up, z toward the player: the phone upright,
+ * facing you, is the controller lying flat). */
+SDL_Sensor *g_phone_gyro = nullptr, *g_phone_accel = nullptr;
+bool g_phone_sensors_tried = false;
+
+void open_phone_sensors()
+{
+    if (g_phone_sensors_tried)
+        return;
+    g_phone_sensors_tried = true;
+    int n = 0;
+    SDL_SensorID *ids = SDL_GetSensors(&n);
+    for (int i = 0; ids && i < n; ++i)
+    {
+        const SDL_SensorType t = SDL_GetSensorTypeForID(ids[i]);
+        if (t == SDL_SENSOR_GYRO && !g_phone_gyro)
+            g_phone_gyro = SDL_OpenSensor(ids[i]);
+        else if (t == SDL_SENSOR_ACCEL && !g_phone_accel)
+            g_phone_accel = SDL_OpenSensor(ids[i]);
+    }
+    SDL_free(ids);
+}
+
+void to_screen(const float d[3], float out[3])
+{
+    SDL_DisplayOrientation o = SDL_ORIENTATION_LANDSCAPE;
+    if (g_window)
+        o = SDL_GetCurrentDisplayOrientation(SDL_GetDisplayForWindow(g_window));
+    switch (o)
+    {
+    case SDL_ORIENTATION_LANDSCAPE: out[0] = -d[1], out[1] = d[0]; break;
+    case SDL_ORIENTATION_LANDSCAPE_FLIPPED: out[0] = d[1], out[1] = -d[0]; break;
+    case SDL_ORIENTATION_PORTRAIT_FLIPPED: out[0] = -d[0], out[1] = -d[1]; break;
+    default: out[0] = d[0], out[1] = d[1]; break;
+    }
+    out[2] = d[2];
+}
+
+bool phone_motion(PadSample &s)
+{
+    open_phone_sensors();
+    if (!g_phone_gyro)
+        return false;
+    float d[3] = {0, 0, 0}, v[3];
+    if (SDL_GetSensorData(g_phone_gyro, d, 3))
+    {
+        to_screen(d, v);
+        for (int i = 0; i < 3; ++i)
+            s.angular_velocity[i] = v[i];
+    }
+    if (g_phone_accel && SDL_GetSensorData(g_phone_accel, d, 3))
+    {
+        to_screen(d, v);
+        for (int i = 0; i < 3; ++i)
+            s.acceleration[i] = v[i] / SDL_STANDARD_GRAVITY;
+    }
+    return true;
+}
+#endif
+
 static_assert(sizeof(PadSample) == 120, "the console's pad samples are 120 bytes");
 
 constexpr std::uint32_t pad_l3 = 0x000002u, pad_r3 = 0x000004u, pad_options = 0x000008u, pad_up = 0x000010u,
@@ -229,7 +367,48 @@ void fill_from_keyboard(PadSample &s)
     for (const auto &key : kKeys)
         if (down(key.key))
             s.buttons |= key.bit;
-    if (down(SDL_SCANCODE_ESCAPE))
+#if defined(PORPOISE_ANDROID) && !defined(__ANDROID__)
+    /* Trying the Android build's screens on a PC, unattended:
+     * PORPOISE_TEST_KEYS="9:cross,10.5:right" presses each for a moment at
+     * that many seconds in. */
+    if (const char *script = std::getenv("PORPOISE_TEST_KEYS"))
+    {
+        static const Uint64 began = SDL_GetTicks();
+        const double now = double(SDL_GetTicks() - began) / 1000.0;
+        static const std::pair<const char *, std::uint32_t> kNames[] = {
+            {"up", pad_up}, {"down", pad_down}, {"left", pad_left}, {"right", pad_right}, {"cross", pad_cross},
+            {"circle", pad_circle}, {"square", pad_square}, {"triangle", pad_triangle}, {"l1", pad_l1}, {"r1", pad_r1},
+            {"l2", pad_l2}, {"r2", pad_r2}, {"options", pad_options}, {"touch", pad_touch_pad}};
+        for (const char *at = script; at && *at;)
+        {
+            char name[16] = {};
+            double when = 0;
+            if (std::sscanf(at, "%lf:%15[a-z0-9]", &when, name) == 2 && now >= when && now < when + 0.15)
+                for (const auto &n : kNames)
+                    if (std::strcmp(n.first, name) == 0)
+                        s.buttons |= n.second;
+            at = std::strchr(at, ',');
+            if (at)
+                ++at;
+        }
+    }
+#endif
+    {
+        /* Android key codes: BUTTON_A 96, B 97, X 99, Y 100, L1 102, R1 103,
+         * L2 104, R2 105, THUMBL 106, THUMBR 107, START 108, SELECT 109. */
+        static const std::pair<int, std::uint32_t> kRaw[] = {
+            {96, pad_cross}, {97, pad_circle}, {99, pad_square}, {100, pad_triangle}, {102, pad_l1}, {103, pad_r1},
+            {104, pad_l2},   {105, pad_r2},    {106, pad_l3},     {107, pad_r3},      {108, pad_options}, {109, pad_touch_pad}};
+        for (const auto &r : kRaw)
+            if (g_raw_down[r.first] || g_raw_tapped[r.first])
+                s.buttons |= r.second;
+        if (g_raw_down[104] || g_raw_tapped[104])
+            s.left_trigger = 255;
+        if (g_raw_down[105] || g_raw_tapped[105])
+            s.right_trigger = 255;
+        std::memset(g_raw_tapped, 0, sizeof g_raw_tapped);
+    }
+    if (down(SDL_SCANCODE_ESCAPE) || down(SDL_SCANCODE_AC_BACK)) /* (AC_BACK: Android's back gesture) */
         s.buttons |= g_in_game ? (pad_options | pad_touch_pad) : pad_circle;
     if (k[SDL_SCANCODE_1])
         s.left_trigger = 255;
@@ -359,8 +538,34 @@ namespace porpoise::platform
 {
 bool init(int argc, char **argv)
 {
+#ifdef __ANDROID__
+    /* Android: the app's own folder is Porpoise's home (its files unpacked
+     * there, the data folder linked in as data/). */
+    /* The app says which way the game may turn (--orientation=landscape,
+     * portrait or auto: auto lets a foldable or tablet held upright put the
+     * game on top and the controls below it). */
+    const char *orientations = "LandscapeLeft LandscapeRight";
+    for (int i = 1; i < argc; ++i)
+        if (argv[i] && std::strcmp(argv[i], "--orientation=auto") == 0)
+            orientations = "LandscapeLeft LandscapeRight Portrait PortraitUpsideDown";
+        else if (argv[i] && std::strcmp(argv[i], "--orientation=portrait") == 0)
+            orientations = "Portrait";
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, orientations);
+
+    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+    SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "1");
+    SDL_SetHint(SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY, "0");
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
+    g_base = porpoise::android::prepare();
+    if (chdir(g_base.c_str()) != 0)
+        std::perror("chdir");
+    if (const char *base = nullptr)
+#else
     /* The program's folder is Porpoise's home: everything is found from it. */
     if (const char *base = SDL_GetBasePath())
+#endif
     {
         g_base = base;
 #ifdef _WIN32
@@ -380,13 +585,28 @@ bool init(int argc, char **argv)
     SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "1"); /* the program's own icon on the window */
     SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON_SMALL, "1");
     SDL_SetAppMetadata("Porpoise", "2.0", "dev.ripalda.porpoise");
+#ifdef __ANDROID__
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO | SDL_INIT_SENSOR))
+#else
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO))
+#endif
     {
         ps5::debug::mark((std::string("desktop: SDL_Init failed: ") + SDL_GetError()).c_str());
         return false;
     }
-    g_window = SDL_CreateWindow("Porpoise", 1280, 720,
+#ifdef __ANDROID__
+    g_window = SDL_CreateWindow("Porpoise", 0, 0, SDL_WINDOW_VULKAN | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+#else
+    int start_w = 1280, start_h = 720;
+#ifdef PORPOISE_ANDROID
+    /* The Android build's code tried on a PC: a window the shape of a phone,
+     * a tablet or an unfolded foldable (PORPOISE_WINDOW=2340x1080). */
+    if (const char *size = std::getenv("PORPOISE_WINDOW"))
+        std::sscanf(size, "%dx%d", &start_w, &start_h);
+#endif
+    g_window = SDL_CreateWindow("Porpoise", start_w, start_h,
                                 SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+#endif
     if (!g_window)
     {
         ps5::debug::mark((std::string("desktop: no window: ") + SDL_GetError()).c_str());
@@ -396,10 +616,17 @@ bool init(int argc, char **argv)
                                  nullptr);
         return false;
     }
+#ifndef __ANDROID__
     SDL_SetWindowMinimumSize(g_window, 640, 360);
+#ifndef PORPOISE_ANDROID
     SDL_SetWindowAspectRatio(g_window, 16.0f / 9.0f, 16.0f / 9.0f);
+#endif
     if (fullscreen)
         toggle_fullscreen();
+#else
+    (void)fullscreen;
+    g_fullscreen = true;
+#endif
     /* Controllers already plugged in. */
     int count = 0;
     if (SDL_JoystickID *ids = SDL_GetGamepads(&count))
@@ -415,6 +642,11 @@ bool init(int argc, char **argv)
 void pump()
 {
     SDL_Event e;
+    {
+        std::lock_guard<std::mutex> lock(g_touch_mutex);
+        if (g_quick_down > 0)
+            --g_quick_down; /* the frame after a quick tap: up */
+    }
     while (SDL_PollEvent(&e))
         switch (e.type)
         {
@@ -431,7 +663,87 @@ void pump()
         case SDL_EVENT_GAMEPAD_REMOVED:
             remove_pad(e.gdevice.which);
             break;
+#ifdef __ANDROID__
+        case SDL_EVENT_TERMINATING:
+            g_quit = true;
+            break;
+        case SDL_EVENT_WILL_ENTER_BACKGROUND:
+            g_surface_lost = true; /* Android takes the window's surface away */
+            break;
+        case SDL_EVENT_DID_ENTER_FOREGROUND:
+            g_resized = true;
+            break;
+#endif
+        case SDL_EVENT_FINGER_DOWN:
+        case SDL_EVENT_FINGER_MOTION:
+        case SDL_EVENT_FINGER_UP:
+        case SDL_EVENT_FINGER_CANCELED:
+        {
+            int ww = 0, wh = 0;
+            SDL_GetWindowSizeInPixels(g_window, &ww, &wh);
+            const float px = e.tfinger.x * float(ww), py = e.tfinger.y * float(wh);
+            std::lock_guard<std::mutex> lock(g_touch_mutex);
+            auto it = std::find_if(g_fingers.begin(), g_fingers.end(),
+                                   [&](const Finger &f) { return f.id == e.tfinger.fingerID; });
+            const bool up = e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED;
+            if (up)
+            {
+                if (it != g_fingers.end())
+                    g_fingers.erase(it);
+            }
+            else if (it == g_fingers.end())
+                g_fingers.push_back({e.tfinger.fingerID, px, py});
+            else
+                it->x = px, it->y = py;
+            float x, y;
+            to_design(px, py, x, y);
+            if (e.type == SDL_EVENT_FINGER_DOWN && !g_touch.down)
+            {
+                g_first = e.tfinger.fingerID;
+                g_first_down_ns = SDL_GetTicksNS();
+                g_touch = {};
+                g_touch_seen = false;
+                g_touch.down = true;
+                g_touch.x = g_touch.x0 = x;
+                g_touch.y = g_touch.y0 = y;
+            }
+            else if (e.tfinger.fingerID == g_first && g_touch.down)
+            {
+                g_touch.x = x;
+                g_touch.y = y;
+                if (std::hypot(x - g_touch.x0, y - g_touch.y0) > 28.0f)
+                    g_touch.moved = true;
+                if (up)
+                {
+                    g_touch.down = false;
+                    const double held = double(SDL_GetTicksNS() - g_first_down_ns) / 1e9;
+                    if (!g_touch.moved && held < 0.6 && e.type == SDL_EVENT_FINGER_UP)
+                    {
+                        if (!g_touch_seen)
+                        {
+                            g_quick_down = 1; /* (this frame's reads see it down, the next one's up) */
+                            g_quick_x = g_touch.x0;
+                            g_quick_y = g_touch.y0;
+                        }
+                        g_tap = true;
+                        g_tap_ns = SDL_GetTicksNS();
+                        g_tap_x = g_touch.x0;
+                        g_tap_y = g_touch.y0;
+                    }
+                }
+            }
+            g_touch.fingers = int(g_fingers.size());
+            break;
+        }
+        case SDL_EVENT_KEY_UP:
+            if (e.key.raw < 128)
+                g_raw_down[e.key.raw] = false;
+            break;
         case SDL_EVENT_KEY_DOWN:
+#ifdef __ANDROID__
+            if (e.key.raw < 128)
+                g_raw_down[e.key.raw] = g_raw_tapped[e.key.raw] = true;
+#endif
             if (e.key.scancode < SDL_SCANCODE_COUNT)
                 g_tapped[e.key.scancode] = true;
             if (!e.key.repeat && (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT))))
@@ -488,10 +800,156 @@ void set_in_game(bool in_game)
     g_in_game = in_game;
 }
 
+Touch touch()
+{
+    std::lock_guard<std::mutex> lock(g_touch_mutex);
+    Touch t = g_touch;
+    if (!t.down && g_quick_down == 1)
+    {
+        t.down = true;
+        t.x = t.x0 = g_quick_x;
+        t.y = t.y0 = g_quick_y;
+    }
+    if (g_touch.down)
+        g_touch_seen = true;
+    if (t.down)
+        t.held_s = double(SDL_GetTicksNS() - g_first_down_ns) / 1e9;
+    return t;
+}
+
+bool take_tap(float &x, float &y)
+{
+    std::lock_guard<std::mutex> lock(g_touch_mutex);
+    if (!g_tap)
+        return false;
+    g_tap = false;
+    if (SDL_GetTicksNS() - g_tap_ns > 300000000ull)
+        return false; /* (an old one nothing took) */
+    x = g_tap_x;
+    y = g_tap_y;
+    return true;
+}
+
+std::vector<std::pair<float, float>> fingers_px()
+{
+    std::lock_guard<std::mutex> lock(g_touch_mutex);
+    std::vector<std::pair<float, float>> out;
+    for (const Finger &f : g_fingers)
+        out.emplace_back(f.x, f.y);
+    return out;
+}
+
+void window_px(float &w, float &h)
+{
+    int ww = 0, wh = 0;
+    if (g_window)
+        SDL_GetWindowSizeInPixels(g_window, &ww, &wh);
+    w = float(std::max(ww, 1));
+    h = float(std::max(wh, 1));
+}
+
+namespace
+{
+/* The split: the game on top when a 16:9 picture the window's width
+ * leaves a good band below it for the controls. */
+bool split_layout(float w, float h, float &game_h)
+{
+#ifdef __ANDROID__
+    game_h = std::floor(w * 9.0f / 16.0f);
+    const float rest = h - game_h;
+    return porpoise::touchctl::shown() && rest >= std::max(0.26f * h, 360.0f);
+#else
+    (void)w;
+    (void)h;
+    game_h = 0;
+    return false;
+#endif
+}
+} // namespace
+
+Area game_area()
+{
+    float w, h, gh;
+    window_px(w, h);
+    if (split_layout(w, h, gh))
+        return {0, 0, w, gh};
+    return {0, 0, w, h};
+}
+
+Area controls_area()
+{
+    float w, h, gh;
+    window_px(w, h);
+    if (split_layout(w, h, gh))
+        return {0, gh, w, h - gh};
+    return {0, 0, w, h};
+}
+
+std::vector<std::pair<float, float>> fingers()
+{
+    std::lock_guard<std::mutex> lock(g_touch_mutex);
+    std::vector<std::pair<float, float>> out;
+    for (const Finger &f : g_fingers)
+    {
+        float x, y;
+        to_design(f.x, f.y, x, y);
+        out.emplace_back(x, y);
+    }
+    return out;
+}
+
+int pad_style()
+{
+    return g_pad_style.load();
+}
+
+bool take_surface_lost()
+{
+    return g_surface_lost.exchange(false);
+}
+
+void design_area(float &x, float &y, float &w, float &h)
+{
+    int ww = 0, wh = 0;
+    if (g_window)
+        SDL_GetWindowSizeInPixels(g_window, &ww, &wh);
+    if (ww <= 0 || wh <= 0)
+    {
+        x = y = 0;
+        w = 1920;
+        h = 1080;
+        return;
+    }
+#if defined(__ANDROID__) || defined(PORPOISE_ANDROID)
+    /* Phones are wider than 16:9 (20:9 and more): the launcher keeps its
+     * shape in the middle; tablets taller than 16:9 get bands above and below. */
+    if (float(ww) * 9.0f > float(wh) * 16.0f)
+    {
+        h = float(wh);
+        w = std::floor(h * 16.0f / 9.0f);
+        x = std::floor((float(ww) - w) * 0.5f);
+        y = 0;
+    }
+    else
+    {
+        w = float(ww);
+        h = std::floor(w * 9.0f / 16.0f);
+        x = 0;
+        y = std::floor((float(wh) - h) * 0.5f);
+    }
+#else
+    x = y = 0;
+    w = float(ww);
+    h = float(wh);
+#endif
+}
+
 std::vector<std::string> drives()
 {
     std::vector<std::string> out;
-#ifdef _WIN32
+#ifdef __ANDROID__
+    return porpoise::android::volumes();
+#elif defined(_WIN32)
     const DWORD mask = GetLogicalDrives();
     for (int i = 0; i < 26; ++i)
         if (mask & (1u << i))
@@ -505,6 +963,18 @@ std::vector<std::string> drives()
 std::vector<std::pair<std::string, std::string>> user_folders()
 {
     std::vector<std::pair<std::string, std::string>> out;
+#ifdef __ANDROID__
+    const std::vector<std::string> v = porpoise::android::volumes();
+    if (!v.empty())
+    {
+        out.emplace_back("Porpoise Folder", porpoise::android::data_folder());
+        out.emplace_back("Downloads", v[0] + "/Download");
+        out.emplace_back("Phone Storage", v[0]);
+        for (std::size_t i = 1; i < v.size(); ++i)
+            out.emplace_back("SD Card Or USB Drive", v[i]);
+    }
+    return out;
+#endif
     const struct
     {
         SDL_Folder folder;
@@ -589,9 +1059,58 @@ extern "C"
         s.acceleration[1] = 1.0f;
         s.orientation[3] = 1.0f;
         if (pad)
+        {
             fill_from_pad(pad, s);
+            if (s.buttons & ~pad_touch_pad)
+                g_pad_style = style_of(pad); /* its names on the prompts */
+        }
         if (handle == 1 && SDL_GetKeyboardFocus() == g_window)
             fill_from_keyboard(s);
+#ifdef __ANDROID__
+        if (handle == 1 && (!pad || !SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO)))
+            phone_motion(s);
+#endif
+#ifdef __ANDROID__
+        /* In a game: the on-screen controls (porpoise_touchctl.hpp), and a
+         * finger on the game itself is the touch pad (the Wii pointer). A
+         * controller's buttons or sticks hide them until the next touch. */
+        if (handle == 1 && g_in_game)
+        {
+            if (pad && (s.buttons != 0 || std::abs(int(s.left_x) - 128) > 40 || std::abs(int(s.left_y) - 128) > 40))
+                porpoise::touchctl::controller_used();
+            const porpoise::touchctl::Output t = porpoise::touchctl::read(porpoise::platform::fingers_px());
+            s.buttons |= t.buttons;
+            auto take = [](std::uint8_t &axis, int v) {
+                if (v != 128)
+                    axis = std::uint8_t(v);
+            };
+            take(s.left_x, t.left_x);
+            take(s.left_y, t.left_y);
+            take(s.right_x, t.right_x);
+            take(s.right_y, t.right_y);
+            s.left_trigger = std::max<std::uint8_t>(s.left_trigger, std::uint8_t(t.left_trigger));
+            s.right_trigger = std::max<std::uint8_t>(s.right_trigger, std::uint8_t(t.right_trigger));
+            if (t.touch && s.touch_count == 0)
+            {
+                s.touch_count = 1;
+                s.touch[0].x = std::uint16_t(std::clamp(t.touch_x, 0.0f, 1919.0f));
+                s.touch[0].y = std::uint16_t(std::clamp(t.touch_y * 1030.0f / 1080.0f, 0.0f, 1030.0f));
+            }
+        }
+        /* The touchscreen is player 1's touch pad in the menus (its swipes:
+         * the menu in from the right, the island down from the top), as the
+         * console reads it: 0..1919 across, 0..1030 down. */
+        if (handle == 1 && !g_in_game && s.touch_count == 0)
+        {
+            std::lock_guard<std::mutex> lock(g_touch_mutex);
+            if (g_touch.down)
+            {
+                s.touch_count = 1;
+                s.touch[0].x = std::uint16_t(std::clamp(g_touch.x, 0.0f, 1919.0f));
+                s.touch[0].y = std::uint16_t(std::clamp(g_touch.y * 1030.0f / 1080.0f, 0.0f, 1030.0f));
+            }
+        }
+#endif
         s.connected = 1;
         s.connected_count = 1;
         s.timestamp_us = SDL_GetTicksNS() / 1000;
@@ -668,7 +1187,14 @@ extern "C"
             return 0;
         const int bytes = int(p.grain) * p.channels * 2;
         SDL_PutAudioStreamData(p.stream, data, bytes);
-        while (SDL_GetAudioStreamQueued(p.stream) > 2 * bytes)
+#ifdef PORPOISE_ANDROID
+        /* Phones wake the audio thread late now and then: keep ~40 ms queued
+         * so a late wake doesn't run the device dry (the crackle). */
+        const int keep = 8 * bytes;
+#else
+        const int keep = 2 * bytes;
+#endif
+        while (SDL_GetAudioStreamQueued(p.stream) > keep)
             SDL_DelayNS(500000);
         return 0;
     }
@@ -718,6 +1244,12 @@ extern "C"
          * the window, the GPU and the controllers (a teardown with the
          * swapchain still alive can hang). */
         std::fflush(nullptr);
+#ifdef __ANDROID__
+        /* The engine's activity closes first, so Android shows the app again
+         * (and doesn't start a game the process just left). */
+        porpoise::android::finish_engine();
+        SDL_Delay(350);
+#endif
         std::_Exit(0);
     }
 
@@ -728,6 +1260,15 @@ extern "C"
         std::string p = porpoise::platform::absolute(path);
         std::replace(p.begin(), p.end(), '/', '\\');
         return reinterpret_cast<void *>(LoadLibraryA(p.c_str()));
+#elif defined(__ANDROID__)
+        /* The core is one of the APK's libraries: the linker finds it by name. */
+        const char *slash = std::strrchr(path, '/');
+        std::string name = slash ? slash + 1 : path;
+        if (name.size() > 4 && name.compare(name.size() - 4, 4, ".dll") == 0)
+            name = name.substr(0, name.size() - 4) + ".so";
+        if (name.rfind("lib", 0) != 0)
+            name = "lib" + name;
+        return dlopen(name.c_str(), RTLD_NOW | RTLD_LOCAL);
 #else
         return dlopen(porpoise::platform::absolute(path).c_str(), RTLD_NOW | RTLD_LOCAL);
 #endif
@@ -800,6 +1341,10 @@ std::string closed_last()
     return "";
 }
 void forget_closed() {}
+bool root_put_back()
+{
+    return false;
+}
 void stage(const char *) {}
 void survived() {}
 } // namespace porpoise::jailbreak

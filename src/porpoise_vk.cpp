@@ -775,6 +775,11 @@ std::mutex present_mutex;
  * pipeline and the per-slot sync stay; the slot count the core was told stays
  * too. */
 bool g_swapchain_stale = false;
+#ifdef __ANDROID__
+/* Android took the window's surface away (the app went to the background, or
+ * the screen turned off): the swapchain is made on a new one. */
+bool g_surface_gone = false;
+#endif
 
 bool recreate_swapchain()
 {
@@ -800,6 +805,21 @@ bool recreate_swapchain()
     }
     vkDestroySwapchainKHR(s.device, s.swapchain, nullptr);
     s.swapchain = VK_NULL_HANDLE;
+#ifdef __ANDROID__
+    if (porpoise::platform::take_surface_lost() || g_surface_gone)
+    {
+        g_surface_gone = false;
+        vkDestroySurfaceKHR(s.instance, s.surface, nullptr);
+        s.surface = VK_NULL_HANDLE;
+        if (!SDL_Vulkan_CreateSurface(porpoise::platform::window(), s.instance, nullptr, &s.surface))
+        {
+            ps5::debug::mark((std::string("vk: no new surface: ") + SDL_GetError()).c_str());
+            g_surface_gone = true;
+            return false;
+        }
+        ps5::debug::mark("vk: a new surface (back from the background)");
+    }
+#endif
     s.extent = {std::uint32_t(w), std::uint32_t(h)};
     const unsigned slots = s.slots;
     if (!create_swapchain())
@@ -877,9 +897,20 @@ bool present_frame(const float clear[3], Draw draw, Before before, void *before_
     clock_gettime(CLOCK_MONOTONIC, &wait_end);
     s.last_wait_ns = (wait_end.tv_sec - wait_start.tv_sec) * 1000000000LL + (wait_end.tv_nsec - wait_start.tv_nsec);
 #ifdef PORPOISE_DESKTOP
-    if (acquired == VK_ERROR_OUT_OF_DATE_KHR || acquired == VK_SUBOPTIMAL_KHR)
+    /* Android answers SUBOPTIMAL on every frame of a rotated screen (the
+     * compositor turns the picture itself): that is no reason to rebuild, and
+     * rebuilding on it made a new swapchain each frame (test 5 on an S24+). */
+#ifdef __ANDROID__
+    if (acquired == VK_ERROR_OUT_OF_DATE_KHR || acquired == VK_ERROR_SURFACE_LOST_KHR)
+#else
+    if (acquired == VK_ERROR_OUT_OF_DATE_KHR || acquired == VK_SUBOPTIMAL_KHR || acquired == VK_ERROR_SURFACE_LOST_KHR)
+#endif
         g_swapchain_stale = true;
-    if (acquired == VK_ERROR_OUT_OF_DATE_KHR)
+#ifdef __ANDROID__
+    if (acquired == VK_ERROR_SURFACE_LOST_KHR)
+        g_surface_gone = true;
+#endif
+    if (acquired == VK_ERROR_OUT_OF_DATE_KHR || acquired == VK_ERROR_SURFACE_LOST_KHR)
         return false;
 #endif
     if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR)
@@ -1004,7 +1035,22 @@ bool present_frame(const float clear[3], Draw draw, Before before, void *before_
              * signals it once the queue is idle. */
             (void)vkQueueSubmit(s.queue, 0, nullptr, s.fences[slot]);
         }
+#ifdef PORPOISE_DESKTOP
+        const VkResult presented = vkQueuePresentKHR(s.queue, &present_info);
+#ifdef __ANDROID__
+        if (presented == VK_ERROR_OUT_OF_DATE_KHR || presented == VK_ERROR_SURFACE_LOST_KHR)
+#else
+        if (presented == VK_ERROR_OUT_OF_DATE_KHR || presented == VK_SUBOPTIMAL_KHR ||
+            presented == VK_ERROR_SURFACE_LOST_KHR)
+#endif
+            g_swapchain_stale = true;
+#ifdef __ANDROID__
+        if (presented == VK_ERROR_SURFACE_LOST_KHR)
+            g_surface_gone = true;
+#endif
+#else
         (void)vkQueuePresentKHR(s.queue, &present_info);
+#endif
     }
     s.index = (s.index + 1) % s.slots;
     return true;
@@ -1751,15 +1797,22 @@ Push core_quad(unsigned width, unsigned height, float aspect, int filter, float 
     const float keep_w = 1.0f - g_crop[0] - g_crop[2], keep_h = 1.0f - g_crop[1] - g_crop[3];
     if (keep_w > 0.5f && keep_h > 0.5f)
         aspect *= keep_w / keep_h;
-    /* Aspect-fit into the screen, centred. */
+    /* Aspect-fit into the screen, centred (Android: into the game's area,
+     * the top of a tall screen when the touch controls take the rest). */
     const float sw = float(s.extent.width), sh = float(s.extent.height);
-    float w = sw, h = sw / aspect;
-    if (h > sh)
+#ifdef PORPOISE_ANDROID
+    const porpoise::platform::Area area = porpoise::platform::game_area();
+    const float ax = area.x, ay = area.y, aw = std::min(area.w, sw), ah = std::min(area.h, sh);
+#else
+    const float ax = 0, ay = 0, aw = sw, ah = sh;
+#endif
+    float w = aw, h = aw / aspect;
+    if (h > ah)
     {
-        h = sh;
-        w = sh * aspect;
+        h = ah;
+        w = ah * aspect;
     }
-    const float x0 = (sw - w) * 0.5f, y0 = (sh - h) * 0.5f;
+    const float x0 = ax + (aw - w) * 0.5f, y0 = ay + (ah - h) * 0.5f;
     Push quad{};
     quad.rect[0] = x0 / sw * 2.0f - 1.0f;
     quad.rect[1] = y0 / sh * 2.0f - 1.0f;

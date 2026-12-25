@@ -12,6 +12,9 @@
 #include "porpoise_ns2gc.hpp"
 #include "porpoise_usbhid.hpp"
 #include "ui_app.hpp"
+#ifdef PORPOISE_ANDROID
+#include "porpoise_platform.hpp"
+#endif
 
 #include <pthread.h>
 
@@ -561,6 +564,17 @@ App::Action App::update(const Input &in, double dt)
     if (in.stick_x > 0.55f) held_ |= BtnRight;
     if (in.stick_y < -0.55f) held_ |= BtnUp;
     if (in.stick_y > 0.55f) held_ |= BtnDown;
+#ifdef PORPOISE_ANDROID
+    touch_frame();
+    /* Back (the back gesture, or B) on the library itself: back to the app,
+     * asked first. */
+    if (pressed(BtnCircle) && at_home())
+    {
+        open_dialog(DialogKind::LeaveApp, tr("Close Porpoise?"), "", tr("Close"));
+        sfx(Sound::MenuScroll);
+        return Action::None;
+    }
+#endif
 
     /* 5.1: the phone's own Settings: its smoothing is kept, and Run Test on TV
      * opens the Phone Remote Test (from the menus; never over a game). */
@@ -625,8 +639,12 @@ App::Action App::update(const Input &in, double dt)
         const bool place = glass() && tab_ == Tab::Library &&
                            (screen_ == Screen::Main || screen_ == Screen::Details) && !gl_menu_ && !isl_open_ &&
                            !dialog_.open && lib_ && lib_->shown() > 0;
+#ifdef PORPOISE_ANDROID
+        mp_frame(held_, place, false, 150.0f); /* (the touchscreen points without being turned on) */
+#else
         /* (5.1: or player 1's phone, pointing) */
         mp_frame(held_, place && (mp_on_ || porpoise::pad::snapshot(0).phone_point), false, 150.0f);
+#endif
         if (mp_hold_ && place)
         {
             mp_on_ = !mp_on_;
@@ -815,6 +833,18 @@ App::Action App::update(const Input &in, double dt)
         whats_new_ = false;
         open_dialog(DialogKind::Info, tr("What's New in Porpoise 5.1"),
                     tr("Each one is in Settings, and in the in-game menu where it fits."), "");
+#ifdef PORPOISE_ANDROID
+        /* Android: what 5.1 brings to a phone. */
+        dialog_.checks = {
+            {true, tr("Realistic game cases, drawn in 3D: the shell, the insert under clear film, light that moves as a case turns.")},
+            {true, tr("A new in-game menu: a wide panel with large save states, or a dock.")},
+            {true, tr("The FPS counter in every theme's look, with an Advanced view.")},
+            {true, tr("Games run faster, with a quicker start and smoother menus.")},
+            {true, tr("Enhancements: the picture options, Riptide Boost and the CPU clock, in a tab of their own.")},
+            {true, tr("After a crash, Porpoise offers to save a report the next time it starts.")},
+        };
+        dialog_.icons = {kIconPanel, kIconPanel, kIconFps, kIconBolt, kIconBolt, kIconReport};
+#else
         dialog_.checks = {
             {true, tr("Your phone as a Wii Remote: scan a code, then point, tilt and swing. Up to four phones.")},
             {true, tr("Switch Pro Controllers, the Switch 2's Pro Controller and Joy-Con 2.")},
@@ -826,6 +856,7 @@ App::Action App::update(const Input &in, double dt)
             {true, tr("After a crash, Porpoise offers to save a report the next time it starts.")},
         };
         dialog_.icons = {kIconPhone, kIconControls, kIconAdd, kIconRemote, kIconPanel, kIconFps, kIconBolt, kIconReport};
+#endif
         settings_->whats_new = 51;
         settings_->save(settings_path_);
     }
@@ -1407,6 +1438,17 @@ void App::close_dialog()
 
 App::Action App::update_dialog(bool left, bool right)
 {
+#ifdef PORPOISE_ANDROID
+    {
+        /* A tap on a button: that button. */
+        const int tapped = take_th_pick();
+        if (tapped == kThDialogNo || tapped == kThDialogYes)
+        {
+            dialog_.choice = tapped == kThDialogYes ? 1 : 0;
+            held_ |= BtnCross;
+        }
+    }
+#endif
     if (!dialog_.yes.empty())
     {
         if (left && dialog_.choice != 0)
@@ -1501,6 +1543,8 @@ App::Action App::update_dialog(bool left, bool right)
         }
         if (kind == DialogKind::RestartPorpoise)
             return choice == 1 ? Action::Restart : Action::None;
+        if (kind == DialogKind::LeaveApp)
+            return choice == 1 ? Action::Quit : Action::None;
         if (kind == DialogKind::JailbreakClosed)
         {
             if (choice == 1)
@@ -1857,11 +1901,22 @@ void App::draw_dialog()
             return bx;
         };
         if (dialog_.yes.empty())
-            button(x + w - pad, tr("OK"), true, false);
+        {
+            const float bx = button(x + w - pad, tr("OK"), true, false);
+#ifdef PORPOISE_ANDROID
+            th_hit(bx, bym - bh * 0.5f, x + w - pad - bx, bh, kThPick, kThDialogYes);
+#endif
+            (void)bx;
+        }
         else
         {
             const float left = button(x + w - pad, dialog_.yes, dialog_.choice == 1, dialog_.danger);
-            button(left - 18, dialog_.no.empty() ? tr("Cancel") : dialog_.no, dialog_.choice == 0, false);
+            const float left2 = button(left - 18, dialog_.no.empty() ? tr("Cancel") : dialog_.no, dialog_.choice == 0, false);
+#ifdef PORPOISE_ANDROID
+            th_hit(left, bym - bh * 0.5f, x + w - pad - left, bh, kThPick, kThDialogYes);
+            th_hit(left2, bym - bh * 0.5f, left - 18 - left2, bh, kThPick, kThDialogNo);
+#endif
+            (void)left2;
         }
     });
     g.set_layer();
@@ -2296,6 +2351,9 @@ void App::draw_prompts(const std::vector<std::pair<Glyph, std::string>> &left_in
                 g.panel(x - 2, y - 22 * sc, 1.6f, 44 * sc, rgba(0x5A68A8, 0.8f), 1, 0);
             x += 38 * sc;
         }
+#ifdef PORPOISE_ANDROID
+        const float hint_x0 = x;
+#endif
         if (int(left[i].first) >= int(kKeyL2R2))
             x += draw_key_pair(x, y, left[i].first) - 54 + 14;
         else
@@ -2307,6 +2365,9 @@ void App::draw_prompts(const std::vector<std::pair<Glyph, std::string>> &left_in
             x += leader_w;
         }
         x += g.text_mid(Font::SemiBold, size, x, y, kWhite, Align::Left, left[i].second) + 40 * sc;
+#ifdef PORPOISE_ANDROID
+        th_prompt(hint_x0, x - 40 * sc, y, left[i].first);
+#endif
     }
     float rx = 1862;
     for (std::size_t i = right.size(); i-- > 0;)
@@ -2325,6 +2386,9 @@ void App::draw_prompts(const std::vector<std::pair<Glyph, std::string>> &left_in
         }
         else
             g.glyph(right[i].first, glyph_x, y, gs, kWhite);
+#ifdef PORPOISE_ANDROID
+        th_prompt(glyph_x - gs * 0.5f, rx, y, right[i].first);
+#endif
         rx = glyph_x - gs * 0.5f - 38 * sc;
         if (i > 0)
         {
@@ -2341,6 +2405,7 @@ void App::draw_prompts(const std::vector<std::pair<Glyph, std::string>> &left_in
 void App::draw_tile(Game *game, float cx, float cy, float w, float h, float yaw, float alpha, bool focused,
                     bool reflection)
 {
+    const Gfx::Whole whole(*g_, cx, cy); /* one thing, on a screen of any shape (Gfx::set_fill) */
     Gfx &g = *g_;
     const float m = 13.0f; /* glass frame margin */
     const float glow = focused ? 20.0f : 0.0f;
@@ -3902,3 +3967,160 @@ void App::draw_launch(double time)
     g.set_layer();
 }
 } // namespace porpoise::ui
+
+#ifdef PORPOISE_ANDROID
+namespace porpoise::ui
+{
+/* ---- The touchscreen in the menus (Android) ------------------------------------------------
+ *
+ * Screens with their own touch places (th_hit: Settings' sections and rows)
+ * take a tap there: a tap on what's chosen presses it (Cross), on anything
+ * else chooses it. Everywhere, a finger dragged up or down goes along a list
+ * as the D-pad would, and left or right across tabs and rows; Android's back
+ * gesture is Circle (porpoise_platform.cpp). The Porpoise look's library, a
+ * game's page and the in-game menu use the pointer (mp_frame). */
+/* Nothing open over the library: where Back leaves Big Picture Mode. */
+bool App::at_home() const
+{
+    if (screen_ != Screen::Main || dialog_.open || gl_menu_ || isl_open_ || acct_.open || share_.open || dns_.open ||
+        hub_.open || sys_.open || code_.open || wizard_step_ >= 0 || welcome_after_dialog_ || updating())
+        return false;
+    if (starcube())
+        return sc_home_;
+    return tab_ == Tab::Library;
+}
+
+void App::th_hit(float x, float y, float w, float h, int kind, int index)
+{
+    if (w > 0 && h > 0 && th_next_.size() < 400) /* (a screen that never reads them doesn't grow them) */
+        th_next_.push_back({x, y, w, h, kind, index});
+}
+
+void App::th_prompt(float x0, float x1, float cy, Glyph glyph)
+{
+    std::uint32_t bit = 0;
+    switch (int(glyph))
+    {
+    case int(Glyph::Cross): bit = BtnCross; break;
+    case int(Glyph::Circle): bit = BtnCircle; break;
+    case int(Glyph::Square): bit = BtnSquare; break;
+    case int(Glyph::Triangle): bit = BtnTriangle; break;
+    case int(Glyph::L1): bit = BtnL1; break;
+    case int(Glyph::R1): bit = BtnR1; break;
+    case int(Glyph::L2): bit = BtnL2; break;
+    case int(Glyph::R2): bit = BtnR2; break;
+    case int(Glyph::Options): bit = BtnOptions; break;
+    case int(Glyph::TouchPad): bit = BtnTouch; break;
+    case int(Glyph::L3): bit = BtnL3; break;
+    case int(Glyph::R3): bit = BtnR3; break;
+    default: return; /* (the D-pad, a pair of keys: nothing one tap could press) */
+    }
+    /* A finger is wider than the hint: a generous box around it. */
+    th_hit(x0 - 16, cy - 56, x1 - x0 + 32, 112, kThPress, int(bit));
+}
+
+void App::touch_frame()
+{
+    th_hits_.swap(th_next_);
+    th_next_.clear();
+    th_pick_ = -1; /* (one frame only) */
+    g_->set_pad_style(porpoise::platform::pad_style());
+    const porpoise::platform::Touch t = porpoise::platform::touch();
+    /* A drag: a step each so far, one frame on and one off so each counts. */
+    if (t.down && t.moved && !mp_live_)
+    {
+        if (!th_dragging_)
+        {
+            th_dragging_ = true;
+            th_x_ = t.x0;
+            th_y_ = t.y0;
+            th_gap_ = false;
+        }
+        if (th_gap_)
+            th_gap_ = false;
+        else
+        {
+            const float dx = t.x - th_x_, dy = t.y - th_y_;
+            constexpr float kStepY = 84, kStepX = 150;
+            if (std::fabs(dy) >= kStepY && std::fabs(dy) >= std::fabs(dx))
+            {
+                held_ |= dy < 0 ? BtnDown : BtnUp; /* the finger pulls the list along */
+                th_y_ += dy < 0 ? -kStepY : kStepY;
+                th_gap_ = true;
+            }
+            else if (std::fabs(dx) >= kStepX)
+            {
+                held_ |= dx < 0 ? BtnRight : BtnLeft;
+                th_x_ += dx < 0 ? -kStepX : kStepX;
+                th_gap_ = true;
+            }
+        }
+    }
+    else if (!t.down)
+        th_dragging_ = false;
+
+    if (th_hits_.empty())
+        return;
+    float tx, ty;
+    if (!porpoise::platform::take_tap(tx, ty))
+        return;
+    const ThHit *hit = nullptr;
+    for (const ThHit &h : th_hits_) /* (the last drawn is on top) */
+        if (tx >= h.x && tx < h.x + h.w && ty >= h.y && ty < h.y + h.h)
+            hit = &h;
+    if (!hit)
+        return;
+    if (dialog_.open && !(hit->kind == kThPick && (hit->index == kThDialogNo || hit->index == kThDialogYes)))
+        return; /* a dialog is up: only its buttons */
+    switch (hit->kind)
+    {
+    case kThRail:
+    {
+        /* A section: its first row. */
+        int k = 0;
+        for (int i = 0; i < int(rows_.size()); ++i)
+            if (rows_[std::size_t(i)].header && k++ == hit->index)
+            {
+                const int first = first_row_of(rows_[std::size_t(i)].section);
+                if (first >= 0)
+                {
+                    settings_row_ = first;
+                    on_rail_ = false;
+                    settle_settings_row();
+                    sfx(Sound::MovingTab);
+                }
+                break;
+            }
+        break;
+    }
+    case kThRow:
+        if (!on_rail_ && settings_row_ == hit->index)
+            held_ |= BtnCross; /* what's chosen: pressed */
+        else if (hit->index >= 0 && hit->index < int(rows_.size()))
+        {
+            settings_row_ = hit->index;
+            on_rail_ = false;
+            sfx(Sound::MenuScroll);
+        }
+        break;
+    case kThPress:
+        held_ |= std::uint32_t(hit->index); /* a button drawn on screen: its button */
+        break;
+    case kThPick:
+        th_pick_ = hit->index;
+        break;
+    case kThMenu:
+        if (gl_row_ == hit->index)
+            held_ |= BtnCross; /* the chosen row, tapped again: opened */
+        else
+        {
+            gl_row_ = hit->index;
+            sfx(Sound::MenuScroll);
+        }
+        break;
+    default:
+        break;
+    }
+}
+} // namespace porpoise::ui
+#endif

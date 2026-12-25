@@ -16,6 +16,9 @@
 #include "porpoise_pad.hpp"
 #include "porpoise_states.hpp"
 #include "ui_app.hpp"
+#ifdef PORPOISE_ANDROID
+#include "porpoise_platform.hpp"
+#endif
 #include "ui_app_common.hpp"
 #include "ui_i18n.hpp"
 
@@ -331,16 +334,25 @@ void App::island_tick(double dt)
             /* The Porpoise look: sideways from the pad's right part, the menu
              * comes in with the finger; sideways to the right, it goes. (Not
              * with the island open: sideways there picks its shortcuts.) */
+#ifdef PORPOISE_ANDROID
+            /* On a touchscreen the finger also scrolls the library: the menu
+             * comes in only from the screen's right edge, the island only down
+             * from its top. */
+            constexpr int kMenuFromX = 1720, kIslandFromY = 200;
+#else
+            constexpr int kMenuFromX = 1150, kIslandFromY = 2000;
+#endif
             if (std::abs(dx) > 36 && std::abs(dx) > std::abs(dy) * 1.5f)
             {
                 isl_swiped_ = true;
-                if (!isl_open_ && dx < 0 && isl_x0_ > 1150 && !gl_menu_)
+                if (!isl_open_ && dx < 0 && isl_x0_ > kMenuFromX && !gl_menu_)
                     gl_drag_start_ = +1;
                 else if (!isl_open_ && dx > 0 && gl_menu_)
                     gl_drag_start_ = -1;
                 gl_swipe_at_ = time_;
             }
-            else if (std::abs(dy) > 30 && std::abs(dy) > std::abs(dx) * 1.5f && !gl_menu_)
+            else if (std::abs(dy) > 30 && std::abs(dy) > std::abs(dx) * 1.5f && !gl_menu_ &&
+                     (isl_open_ || isl_y0_ < kIslandFromY))
             {
                 /* Up and down: the island follows the finger from here. */
                 isl_swiped_ = true;
@@ -382,7 +394,19 @@ void App::island_tick(double dt)
                 isl_pick_ = pick;
             }
         }
-        if (pressed(BtnTouch) && isl_pick_ >= 0)
+        bool tapped = false;
+#ifdef PORPOISE_ANDROID
+        /* A tap on one of the shortcuts opens it. */
+        {
+            float tx, ty;
+            if (porpoise::platform::take_tap(tx, ty) && ty < 420)
+            {
+                isl_pick_ = std::clamp(int(tx) * 4 / 1920, 0, 3);
+                tapped = true;
+            }
+        }
+#endif
+        if ((pressed(BtnTouch) || tapped) && isl_pick_ >= 0)
         {
             prev_ |= BtnTouch; /* (taken: not the Revolution look's pointer too) */
             porpoise::pad::menu_tick(70, 34);
@@ -757,6 +781,9 @@ void App::draw_glass_filters(float alpha)
         /* The keycaps: outlined, as on the controller. */
         const float kw = 52, kx = i == 0 ? x - 36 - kw : x + total + 36;
         g.glyph(i == 0 ? Glyph::L1 : Glyph::R1, kx + kw * 0.5f, cy, 38, ink(0.95f * alpha));
+#ifdef PORPOISE_ANDROID
+        th_hit(kx - 40, cy - 60, kw + 80, 120, kThPress, int(i == 0 ? BtnL1 : BtnR1));
+#endif
     }
     float line_x = -1, line_w = 0;
     for (std::size_t i = 0; i < items.size(); ++i)
@@ -836,11 +863,20 @@ void App::draw_glass_prompts(const std::vector<std::pair<Glyph, std::string>> &i
                            !over_dialog))
         return;
     /* (4.5: the size the other themes' hints are, as they are in every theme) */
+#ifdef PORPOISE_ANDROID
+    /* On a phone they are buttons too: larger, for a finger. */
+    const float sc = (settings_->big_prompts ? 1.3f : 1.0f) * 1.5f;
+    const float cy = 1000, gs = 29 * sc, size = ts(21) * sc;
+#else
     const float sc = (settings_->big_prompts ? 1.3f : 1.0f) * 1.12f;
     const float cy = 1014, gs = 29 * sc, size = ts(21) * sc;
+#endif
     float x = 56;
     for (const auto &p : items)
     {
+#ifdef PORPOISE_ANDROID
+        const float x_start = x;
+#endif
         if (int(p.first) >= int(kKeyL2R2))
         {
             /* Two keycaps, outlined. */
@@ -865,6 +901,9 @@ void App::draw_glass_prompts(const std::vector<std::pair<Glyph, std::string>> &i
             x += gs + 10 * sc;
         }
         x += g.text_mid(Font::Bold, size, x, cy, ink(alpha), Align::Left, title_case(tr(p.second))) + 34 * sc;
+#ifdef PORPOISE_ANDROID
+        th_prompt(x_start, x - 34 * sc, cy, p.first);
+#endif
     }
 }
 
@@ -1523,8 +1562,13 @@ void App::draw_glass_menu(float alpha)
         move = camera = ball = true;
         pads = 1;
     }
-    const float cy0 = y + 122, ch = 100, cw = (r - l - 14) * 0.5f;
-    for (int c = 0; c < 2; ++c)
+#ifdef PORPOISE_ANDROID
+    const int cards = 1; /* (no PS3 Eye on a phone: the controllers have the row) */
+#else
+    const int cards = 2;
+#endif
+    const float cy0 = y + 122, ch = 100, cw = cards == 1 ? r - l : (r - l - 14) * 0.5f;
+    for (int c = 0; c < cards; ++c)
     {
         const float cx = l + float(c) * (cw + 14);
         /* The camera turned off in Settings: its place stays, empty. */
@@ -1654,6 +1698,18 @@ void App::draw_glass_menu(float alpha)
             vw += 18;
         }
         g.text_mid(f, ts(23), l + 10, cy, ink(fa), Align::Left, fit(g, f, ts(23), it.label, vr - vw - l - 20));
+#ifdef PORPOISE_ANDROID
+        if (fa > 0.5f)
+        {
+            th_hit(l - 14, iy, r - l + 28, item_h + 4, kThMenu, i);
+            if (arrows)
+            {
+                /* The chosen value's arrows: a tap on either changes it. */
+                th_hit(r - 70, iy, 84, item_h + 4, kThPress, int(BtnRight));
+                th_hit(vr - vw - 40, iy, 70, item_h + 4, kThPress, int(BtnLeft));
+            }
+        }
+#endif
     }
 
     /* Its own buttons, along the bottom. */
@@ -1662,10 +1718,16 @@ void App::draw_glass_menu(float alpha)
     for (const auto &p : {std::pair<Glyph, const char *>{Glyph::Cross, "Open"}, {Glyph::Circle, "Back"}})
     {
         g.glyph(p.first, px + 16, y + h - 46, 32, ink(0.9f * alpha));
+#ifdef PORPOISE_ANDROID
+        const float px0 = px;
+#endif
         px += 40;
         px += g.text_mid(Font::Bold, ts(21), px, y + h - 46, ink(0.9f * alpha), Align::Left,
                          title_case(tr(p.second))) +
               28;
+#ifdef PORPOISE_ANDROID
+        th_prompt(px0, px - 28, y + h - 46, p.first);
+#endif
     }
 }
 
