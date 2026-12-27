@@ -6,7 +6,9 @@
  *           5 VHS, 6 soft VHS, 7 8-bit, 8 pocket LCD, 9 scanlines, 10 shadow
  *           mask, 11 LCD, 12 FSR 1, 13 16-bit, 14 NTSC composite, 15 aperture
  *           grille, 16 smooth edges (4.0), 17 smooth edges + sharpen,
- *           18 FSR 1 + smooth edges (5.0)),
+ *           18 FSR 1 + smooth edges (5.0), 19 CRT Pi, 20 CRT Lottes, 21 studio
+ *           monitor, 22 living room TV, 23 comic, 24 painting, 25 cinema, 26
+ *           noir, 27 newsprint, 28 black-and-white TV (5.5)),
  *         y strength 0..1, z time in seconds, w colour filter (0 off,
  *         1 red-weak, 2 green-weak, 3 blue-weak, 4 greyscale: Accessibility).
  * size:   x, y the picture's texture size in texels; z, w its size on screen
@@ -467,6 +469,144 @@ vec3 fsr_then_smooth(vec2 uv, float amount)
     return mix(m, 0.5 * (m + across), mix(0.5, 0.9, amount));
 }
 
+/* 5.5: how many of the game's lines a tube filter draws: its own 480 where the
+ * screen has the pixels for them (1440p and up), else 240, so the lines are
+ * even instead of beating against the screen's. */
+float tube_lines()
+{
+    return p.size.w >= 1400.0 ? 480.0 : 240.0;
+}
+
+/* One of the tube's own pixels, from a picture that may be far sharper. */
+vec3 tube_texel(vec2 cell, vec2 cells)
+{
+    vec2 q = 0.25 / cells, uv = (cell + 0.5) / cells;
+    return 0.25 * (sample_rgb(uv + vec2(-q.x, -q.y)) + sample_rgb(uv + vec2(q.x, -q.y)) +
+                   sample_rgb(uv + vec2(-q.x, q.y)) + sample_rgb(uv + vec2(q.x, q.y)));
+}
+
+vec2 tube_cells()
+{
+    float lines = tube_lines();
+    return vec2(floor(lines * p.size.z / max(p.size.w, 1.0) + 0.5), lines);
+}
+
+/* CRT Pi: after crt-pi by Davej (GPL-2.0-or-later), as Dolphin 2612 has it. */
+vec3 crt_pi(vec2 uv, float amount)
+{
+    float lines = tube_lines();
+    float y = uv.y * lines;
+    float mid = floor(y) + 0.5;
+    float dy = y - mid;
+    float w = lines / max(p.size.w, 1.0) / 3.0;
+    vec3 d = vec3(dy, dy - w, dy + w);
+    vec3 beam = max(1.0 - d * d * 6.0, vec3(0.12));
+    float scan = (beam.x + beam.y + beam.z) * (1.0 / 3.0);
+    float push = dy * dy;
+    push = push * push * 8.0 * sign(dy);
+    vec3 c = sample_rgb(vec2(uv.x, (mid + push) / lines));
+    vec3 lit = c * c * scan * 1.5;
+    vec3 mask = fract(gl_FragCoord.x * 0.5) < 0.5 ? vec3(0.7, 1.0, 0.7) : vec3(1.0, 0.7, 1.0);
+    return mix(c, sqrt(lit * mask), amount);
+}
+
+/* CRT Lottes: after CRTS by Timothy Lottes (public domain), as Dolphin 2612 has it (crt-lottes-fast). */
+vec3 crt_lottes(vec2 uv, float amount)
+{
+    vec2 cells = tube_cells();
+    vec2 pos = uv * cells;
+    float y0 = floor(pos.y - 0.5), x0 = floor(pos.x - 1.5);
+    float thin = 0.75, off = pos.y - (y0 + 0.5);
+    float scan_a = cos(min(0.5, off * thin) * 6.2831853) * 0.5 + 0.5;
+    float scan_b = cos(min(0.5, (1.0 - off) * thin) * 6.2831853) * 0.5 + 0.5;
+    vec3 a = vec3(0.0), b = vec3(0.0);
+    float total = 0.0;
+    for (int i = 0; i < 4; ++i)
+    {
+        float o = pos.x - (x0 + float(i) + 0.5);
+        float w = exp2(-2.5 * o * o);
+        vec3 ta = sample_rgb((vec2(x0 + float(i), y0) + 0.5) / cells), tb = sample_rgb((vec2(x0 + float(i), y0 + 1.0) + 0.5) / cells);
+        a += ta * ta * w;
+        b += tb * tb * w;
+        total += w;
+    }
+    vec3 col = (a * scan_a + b * scan_b) / total;
+    int column = int(gl_FragCoord.x) % 3;
+    vec3 mask = column == 0 ? vec3(1.0, 0.5, 0.5) : column == 1 ? vec3(0.5, 1.0, 0.5) : vec3(0.5, 0.5, 1.0);
+    col *= mask;
+    /* The light the lines and the mask took, given back in the mid-tones and not past white. */
+    col = col * 2.6 / (1.0 + 1.6 * max(col.r, max(col.g, col.b)));
+    return mix(sample_rgb(uv), sqrt(clamp(col, 0.0, 1.0)), amount);
+}
+
+/* Porpoise's own tubes. The beam is worked out in light, not in picture values: a line is a
+ * soft-edged streak, wider where it's bright, and the ones either side of it add in. */
+vec3 tube_beam(vec2 uv, float focus)
+{
+    vec2 cells = tube_cells();
+    vec2 pos = uv * cells - 0.5;
+    float y0 = floor(pos.y), fy = pos.y - y0;
+    vec3 sum = vec3(0.0);
+    for (int j = 0; j < 2; ++j)
+    {
+        /* Along the line: smooth between its pixels, a little sharper than plain blending. */
+        float x0 = floor(pos.x), fx = smoothstep(0.0, 1.0, pos.x - x0);
+        vec3 c = mix(tube_texel(vec2(x0, y0 + float(j)), cells), tube_texel(vec2(x0 + 1.0, y0 + float(j)), cells), fx);
+        c *= c;
+        float d = fy - float(j);
+        vec3 width = mix(vec3(0.23), vec3(0.40), sqrt(c)) * focus;
+        sum += c * exp(-0.5 * d * d / (width * width));
+    }
+    return sum;
+}
+
+/* What a bright part of the tube throws into the glass round it. */
+vec3 tube_halo(vec2 uv, float reach)
+{
+    vec3 sum = vec3(0.0);
+    for (int k = 0; k < 8; ++k)
+    {
+        float a = float(k) * 0.7853982;
+        vec2 o = vec2(cos(a) * p.size.w / max(p.size.z, 1.0), sin(a)) * reach * (k % 2 == 0 ? 1.0 : 0.55);
+        vec3 c = sample_rgb(uv + o);
+        sum += c * c;
+    }
+    return sum * 0.125;
+}
+
+/* Screen pixels to one phosphor stripe: as fine as the screen can show, wider at 4K so it doesn't vanish. */
+float phosphor_width()
+{
+    return max(1.0, floor(p.size.w / 1080.0 + 0.25));
+}
+
+/* Studio Monitor: a broadcast tube. Flat, very sharp, fine stripes, true whites. */
+vec3 studio_monitor(vec2 uv, float amount)
+{
+    vec3 col = tube_beam(uv, 0.92) + tube_halo(uv, 0.004) * 0.06;
+    int column = int(gl_FragCoord.x / phosphor_width()) % 3;
+    vec3 mask = column == 0 ? vec3(1.0, 0.55, 0.55) : column == 1 ? vec3(0.55, 1.0, 0.55) : vec3(0.55, 0.55, 1.0);
+    col *= mask * 2.05;
+    col = col / (1.0 + 0.28 * max(col.r, max(col.g, col.b)));
+    return mix(sample_rgb(uv), sqrt(clamp(col, 0.0, 1.0)), amount);
+}
+
+/* Living Room TV: a curved set with a slot mask, soft focus, a warm picture and glowing brights. */
+vec3 living_room(vec2 uv, float amount)
+{
+    vec3 col = tube_beam(uv, 1.12) + tube_halo(uv, 0.012) * 0.16;
+    float w = phosphor_width();
+    int column = int(gl_FragCoord.x / w);
+    int slot = column / 3;
+    column %= 3;
+    vec3 mask = column == 0 ? vec3(1.0, 0.6, 0.6) : column == 1 ? vec3(0.6, 1.0, 0.6) : vec3(0.6, 0.6, 1.0);
+    float down = gl_FragCoord.y / w + (slot % 2 == 0 ? 0.0 : 3.0); /* the slots stagger from one to the next */
+    mask *= fract(down / 6.0) < 1.0 / 6.0 ? 0.62 : 1.0;
+    col *= mask * 2.1 * vec3(1.04, 1.0, 0.93);
+    col = col / (1.0 + 0.30 * max(col.r, max(col.g, col.b)));
+    return mix(sample_rgb(uv), sqrt(clamp(col, 0.0, 1.0)), amount);
+}
+
 /* Saturation, contrast and warmth (Enhancements > Color). */
 vec3 adjust(vec3 col)
 {
@@ -475,6 +615,180 @@ vec3 adjust(vec3 col)
     col = (col - 0.5) * p.adjust.y + 0.5;
     col += vec3(p.adjust.z, p.adjust.z * 0.25, -p.adjust.z);
     return clamp(col, 0.0, 1.0);
+}
+
+/* ---- 5.5: looks. Their steps are parts of the picture (720 lines), so they
+ * look the same at every internal resolution. ------------------------------ */
+vec2 look_step()
+{
+    /* square on screen: a 720th of its height, both ways */
+    return vec2(p.size.w / max(p.size.z, 1.0), 1.0) / 720.0;
+}
+
+/* Film's grain: finer than a pixel of the game's, new every 24th of a second. */
+float film_grain(float size)
+{
+    vec2 q = floor(gl_FragCoord.xy * (720.0 / max(p.size.w, 1.0)) * size);
+    float t = floor(p.params.z * 24.0);
+    return hash(q + vec2(fract(t * 0.137) * 91.0, fract(t * 0.271) * 47.0)) +
+           hash(q + vec2(fract(t * 0.311) * 63.0, fract(t * 0.193) * 85.0)) - 1.0;
+}
+
+/* Ink round what stands apart from what's next to it: 0 none, 1 a full line. */
+float ink_line(vec2 uv, float width)
+{
+    vec2 t = look_step() * width;
+    vec3 a = sample_rgb(uv + vec2(-t.x, -t.y)), b = sample_rgb(uv + vec2(0.0, -t.y)), c = sample_rgb(uv + vec2(t.x, -t.y));
+    vec3 d = sample_rgb(uv + vec2(-t.x, 0.0)), e = sample_rgb(uv + vec2(t.x, 0.0));
+    vec3 f = sample_rgb(uv + vec2(-t.x, t.y)), g = sample_rgb(uv + vec2(0.0, t.y)), h = sample_rgb(uv + vec2(t.x, t.y));
+    vec3 gx = (c + 2.0 * e + h) - (a + 2.0 * d + f), gy = (f + 2.0 * g + h) - (a + 2.0 * b + c);
+    return smoothstep(0.35, 0.95, length(sqrt(gx * gx + gy * gy)));
+}
+
+/* A comic: flat steps of colour, ink lines, dots of tone in the shade. */
+vec3 comic(vec2 uv, float amount)
+{
+    vec2 t = look_step();
+    vec3 c = sample_rgb(uv) * 0.4 + (sample_rgb(uv + vec2(t.x, 0.0)) + sample_rgb(uv - vec2(t.x, 0.0)) +
+                                     sample_rgb(uv + vec2(0.0, t.y)) + sample_rgb(uv - vec2(0.0, t.y))) * 0.15;
+    float l = max(luma(c), 1e-3);
+    float steps = mix(8.0, 5.0, amount);
+    float k = l * steps, base = floor(k);
+    float flat_l = (base + smoothstep(0.42, 0.58, k - base)) / steps; /* (a soft edge: no crawling in motion) */
+    vec3 col = c * (mix(l, flat_l + 0.03, mix(0.55, 0.95, amount)) / l);
+    col = mix(vec3(luma(col)), col, mix(1.15, 1.40, amount));
+    /* the shade's dots, at 45 degrees */
+    float cell = p.size.w / 170.0;
+    vec2 q = mat2(0.7071, -0.7071, 0.7071, 0.7071) * gl_FragCoord.xy / cell;
+    float dots = length(fract(q) - 0.5), want = sqrt(clamp(0.42 - l, 0.0, 0.42)) * 0.62;
+    col *= 1.0 - 0.38 * amount * (1.0 - smoothstep(want - 0.10, want + 0.10, dots)) * step(l, 0.42);
+    return clamp(col * (1.0 - ink_line(uv, mix(0.9, 1.4, amount)) * mix(0.7, 0.95, amount)), 0.0, 1.0);
+}
+
+/* A painting: each spot takes the calmest of the four patches round it (a
+ * Kuwahara filter), so detail runs together in strokes and edges stay. */
+vec3 painting(vec2 uv, float amount)
+{
+    vec2 t = look_step() * mix(0.75, 1.35, amount);
+    vec3 best = vec3(0.0);
+    float least = 1e9;
+    for (int k = 0; k < 4; ++k)
+    {
+        vec2 dir = vec2((k & 1) == 0 ? -1.0 : 1.0, (k & 2) == 0 ? -1.0 : 1.0);
+        vec3 sum = vec3(0.0), sq = vec3(0.0);
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+            {
+                vec3 c = sample_rgb(uv + dir * vec2(float(x), float(y)) * t);
+                sum += c;
+                sq += c * c;
+            }
+        sum /= 16.0;
+        vec3 v = abs(sq / 16.0 - sum * sum);
+        float var = v.r + v.g + v.b;
+        if (var < least)
+        {
+            least = var;
+            best = sum;
+        }
+    }
+    /* the canvas under it, very faint */
+    vec2 w = gl_FragCoord.xy * (540.0 / max(p.size.w, 1.0));
+    float weave = sin(w.x * 3.1416) * sin(w.y * 3.1416);
+    best = mix(vec3(luma(best)), best, 1.0 + 0.18 * amount);
+    return clamp(best * (1.0 + 0.030 * amount * weave), 0.0, 1.0);
+}
+
+float vignette(vec2 uv, float strength)
+{
+    vec2 c = uv * 2.0 - 1.0;
+    return 1.0 - strength * smoothstep(0.35, 1.9, dot(c, c));
+}
+
+/* A film print: warm light, cool shade, light spilling red round the bright
+ * parts, and grain. */
+vec3 cinema(vec2 uv, float amount)
+{
+    vec2 t = look_step();
+    vec3 c = sample_rgb(uv);
+    vec3 spill = vec3(0.0);
+    for (int i = 0; i < 8; ++i)
+    {
+        float a = 0.7854 * float(i);
+        vec2 d = vec2(cos(a), sin(a)) * t;
+        spill += max(sample_rgb(uv + d * 5.0) - 0.70, 0.0) + max(sample_rgb(uv + d * 11.0) - 0.70, 0.0);
+    }
+    c += luma(spill / 16.0) * vec3(1.0, 0.38, 0.14) * mix(0.5, 1.1, amount);
+    /* the print's curve: a gentle shoulder and toe */
+    c = clamp(c, 0.0, 1.0);
+    c = mix(c, c * c * (3.0 - 2.0 * c), mix(0.18, 0.42, amount));
+    float l = luma(c);
+    vec3 cool = vec3(0.93, 1.02, 1.07), warm = vec3(1.06, 1.00, 0.92);
+    c *= mix(vec3(1.0), mix(cool, warm, smoothstep(0.15, 0.75, l)), mix(0.5, 1.0, amount));
+    c = mix(vec3(l), c, mix(0.98, 0.90, amount));
+    c = c * mix(0.99, 0.965, amount) + mix(0.004, 0.018, amount);
+    c += film_grain(1.0) * mix(0.012, 0.040, amount) * (1.0 - 0.6 * l);
+    return clamp(c * vignette(uv, mix(0.10, 0.30, amount)), 0.0, 1.0);
+}
+
+/* Black-and-white film: deep shade, bright light, heavier grain. */
+vec3 noir(vec2 uv, float amount)
+{
+    vec3 c = sample_rgb(uv);
+    float l = dot(c, vec3(0.36, 0.52, 0.12)); /* (a yellow filter: skies go dark) */
+    float s = l * l * (3.0 - 2.0 * l);
+    l = mix(l, s, mix(0.5, 1.15, amount));
+    l += film_grain(0.8) * mix(0.02, 0.065, amount) * (1.0 - 0.5 * l);
+    l *= vignette(uv, mix(0.18, 0.48, amount));
+    return clamp(vec3(l) * vec3(1.0, 0.99, 0.965), 0.0, 1.0);
+}
+
+/* Color printing: dots of cyan, magenta, yellow and black, each at its own
+ * angle, on paper. */
+float print_dot(float angle, float cell, float ink)
+{
+    float s = sin(angle), c = cos(angle);
+    vec2 q = mat2(c, -s, s, c) * gl_FragCoord.xy / cell;
+    float d = length(fract(q) - 0.5);
+    float r = sqrt(clamp(ink, 0.0, 1.0)) * 0.72, aa = 0.9 / cell;
+    return 1.0 - smoothstep(r - aa, r + aa, d);
+}
+vec3 newsprint(vec2 uv, float amount)
+{
+    float cell = max(3.0, p.size.w / mix(360.0, 200.0, amount));
+    vec2 t = look_step();
+    vec3 c = (sample_rgb(uv) * 2.0 + sample_rgb(uv + t) + sample_rgb(uv - t) + sample_rgb(uv + vec2(t.x, -t.y)) +
+              sample_rgb(uv + vec2(-t.x, t.y))) / 6.0;
+    float k = 1.0 - max(c.r, max(c.g, c.b));
+    vec3 cmy = (1.0 - c - k) / max(1.0 - k, 1e-3);
+    /* less ink than the plain sum: dots laid over one another print darker than the picture */
+    k = pow(k, 1.9) * 0.80;
+    cmy = pow(cmy, vec3(1.45)) * 0.88;
+    vec3 paper = vec3(0.965, 0.945, 0.890);
+    vec3 col = paper;
+    col *= mix(vec3(1.0), vec3(0.05, 0.62, 0.86), print_dot(0.2618, cell, cmy.r));
+    col *= mix(vec3(1.0), vec3(0.86, 0.10, 0.48), print_dot(1.3090, cell, cmy.g));
+    col *= mix(vec3(1.0), vec3(0.98, 0.86, 0.06), print_dot(0.0, cell, cmy.b));
+    col *= mix(vec3(1.0), vec3(0.10, 0.09, 0.10), print_dot(0.7854, cell, k));
+    return mix(c * paper, col, mix(0.55, 0.92, amount));
+}
+
+/* A black-and-white set: 240 soft lines, a cool phosphor, a little snow, and
+ * light that breathes. */
+vec3 bw_tv(vec2 uv, float amount)
+{
+    vec2 t = vec2(look_step().x, 0.0);
+    float time = p.params.z;
+    float l = luma(sample_rgb(uv)) * 0.36 + (luma(sample_rgb(uv + t * 1.5)) + luma(sample_rgb(uv - t * 1.5))) * 0.22 +
+              (luma(sample_rgb(uv + t * 3.0)) + luma(sample_rgb(uv - t * 3.0))) * 0.10;
+    l += max(luma(sample_rgb(uv)) - luma(sample_rgb(uv - t * 5.0)), 0.0) * 0.10 * amount; /* a faint ring after an edge */
+    l = clamp(l, 0.0, 1.0);
+    float beam = 0.5 + 0.5 * cos(6.2831853 * uv.y * 240.0);
+    l *= mix(1.0, mix(0.55, 1.0, pow(beam, mix(0.9, 0.45, l))), mix(0.45, 0.85, amount));
+    l *= 1.0 + mix(0.12, 0.26, amount);
+    l += film_grain(0.7) * mix(0.015, 0.050, amount);
+    l *= 1.0 - 0.012 * amount * (0.5 + 0.5 * sin(time * 21.0)) - 0.03 * amount * smoothstep(0.46, 0.5, abs(fract(uv.y + time * 0.11) - 0.5));
+    return clamp(l * vec3(0.91, 0.98, 1.06) + vec3(0.012, 0.016, 0.022), 0.0, 1.0);
 }
 
 void main()
@@ -527,6 +841,41 @@ void main()
         col = smooth_and_sharpen(uv, amount);
     else if (filter_id == 18)
         col = fsr_then_smooth(uv, amount);
+    else if (filter_id == 19)
+        col = crt_pi(uv, amount);
+    else if (filter_id == 20)
+        col = crt_lottes(uv, amount);
+    else if (filter_id == 21)
+        col = studio_monitor(uv, amount);
+    else if (filter_id == 22)
+    {
+        /* The set's glass: a gentle bulge, rounded corners, a little darker toward them. */
+        vec2 c = uv * 2.0 - 1.0;
+        c *= 1.0 + mix(0.012, 0.045, amount) * dot(c, c) * vec2(0.8, 1.0);
+        vec2 corner = max(abs(c) - (1.0 - 0.07), 0.0);
+        edge = (1.0 - smoothstep(0.0, 0.010, length(corner) - 0.060)) * step(abs(c.x), 1.0) * step(abs(c.y), 1.0);
+        col = living_room(c * 0.5 + 0.5, amount);
+        col *= 1.0 - 0.16 * amount * dot(c, c) * 0.5;
+    }
+    else if (filter_id == 23)
+        col = comic(uv, amount);
+    else if (filter_id == 24)
+        col = painting(uv, amount);
+    else if (filter_id == 25)
+        col = cinema(uv, amount);
+    else if (filter_id == 26)
+        col = noir(uv, amount);
+    else if (filter_id == 27)
+        col = newsprint(uv, amount);
+    else if (filter_id == 28)
+    {
+        /* An old tube: rounder than the living room's, darker toward its rim. */
+        vec2 c = uv * 2.0 - 1.0;
+        c *= 1.0 + mix(0.02, 0.07, amount) * dot(c, c) * vec2(0.8, 1.0);
+        vec2 corner = max(abs(c) - (1.0 - 0.12), 0.0);
+        edge = (1.0 - smoothstep(0.0, 0.012, length(corner) - 0.105)) * step(abs(c.x), 1.0) * step(abs(c.y), 1.0);
+        col = bw_tv(c * 0.5 + 0.5, amount) * (1.0 - 0.30 * amount * dot(c, c) * 0.5);
+    }
     else if (filter_id == 12)
     {
         /* Only when the picture is scaled up; then sharpened lightly by the

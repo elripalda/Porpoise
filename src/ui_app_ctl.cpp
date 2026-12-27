@@ -47,7 +47,6 @@ void App::draw_move_ball(float cx, float cy, float side, float alpha)
     const float bx = cx, by = cy - 0.336f * side, r = 0.075f * side;
     const Color ball = rgba(ball_hex(), alpha);
     in_true_color([&] {
-        g.blob(bx, by, r * 7, r * 7, with_alpha(ball, 0.5f * alpha));
         g.panel(bx - r, by - r, 2 * r, 2 * r, ball, 1, r);
     });
 }
@@ -107,7 +106,6 @@ void App::draw_move_pad(float x, float y, float w, float h, float alpha, bool la
     const Color body = rgba(0x262B42), rim = rgba(0x66719C), key = rgba(0x3A4163);
 
     /* The ball, lit; the neck; the body. */
-    in_true_color([&] { g.blob(cx, top + 70 * s, 260 * s, 260 * s, A(rgba(ball_hex(), 0.35f))); });
     g.panel(cx - 34 * s, top + 118 * s, 68 * s, 34 * s, A(rgba(0x1C2032)), 1, 8 * s);
     in_true_color([&] {
         g.panel(cx - 60 * s, top + 10 * s, 120 * s, 120 * s, A(rgba(ball_hex())), 0.85f, 60 * s,

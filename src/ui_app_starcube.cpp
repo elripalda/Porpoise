@@ -648,7 +648,7 @@ void App::draw_sc_games(double time)
             {
                 const float d = (focused ? 236.0f : 200.0f) * (game->platform == "Wii" ? 1.0f : 0.84f); /* (GameCube: smaller) */
                 draw_disc(game, cx, cy - 16, d * (0.7f + 0.3f * in),
-                          spin * (focused ? 1.2f : 0.25f) + float(i) * 0.7f + (1.0f - in) * 3.0f, 0, edge * in, focused);
+                          spin * (focused ? 1.2f : 0.25f) + float(i) * 0.7f + (1.0f - in) * 3.0f, 0, edge * in);
             }
             else
                 draw_tile(game, cx, cy - 6, focused ? 190.0f : 168.0f, focused ? 266.0f : 236.0f, (1.0f - in) * 1.4f,
@@ -684,15 +684,26 @@ void App::draw_sc_details(double time)
     if (games.empty())
         return;
     Game &game = games[std::size_t(std::clamp(selected_, 0, int(games.size()) - 1))];
-    draw_sc_page(kPageX, kPageY, kPageW, 808);
+    if (ach_case_ != 2)
+        draw_sc_page(kPageX, kPageY, kPageW, 808);
     const float spin = settings_->reduced_motion ? 0.0f : float(time) * 0.5f;
     const float in = 1.0f - flip_anim_;
-    if (settings_->sc_games == 0)
-        draw_disc(&game, 500, 520, 470 * (game.platform == "Wii" ? 1.0f : 0.80f) * (0.85f + 0.15f * in), spin, 0.10f,
-                  1.0f, false); /* (a GameCube disc, the smaller one) */
-    else
-        draw_tile(&game, 500, 520, 340, 476, (1.0f - in) * 1.2f + std::sin(float(time) * 0.6f) * 0.08f, 1.0f, true,
-                  false);
+    if (ach_case_ != 1)
+    {
+        /* (Its achievements: the disc, or the box, goes up beside their title.) */
+        const AchLook l = ach_look();
+        const float k = ach_case_ == 2 ? ach_k_ : 0.0f, cx = 500 + (l.x + 44 - 500) * k, cy = 520 + (l.y + 44 - 520) * k;
+        if (settings_->sc_games == 0)
+        {
+            const float d = 470 * (game.platform == "Wii" ? 1.0f : 0.80f) * (0.85f + 0.15f * in);
+            draw_disc(&game, cx, cy, d + (92 - d) * k, spin, 0.10f * (1.0f - k), 1.0f); /* (a GameCube disc, the smaller one) */
+        }
+        else
+            draw_tile(&game, cx, cy, 340 + (66 - 340) * k, 476 + (92 - 476) * k,
+                      ((1.0f - in) * 1.2f + std::sin(float(time) * 0.6f) * 0.08f) * (1.0f - k), 1.0f, true, false);
+    }
+    if (ach_case_ == 2)
+        return;
 
     const float rx = 900, rw = 840;
     g.text_mid(Font::Bold, ts(50), rx, 222, kWhite, Align::Left, fit(g, Font::Bold, ts(50), game.title, rw));
@@ -722,9 +733,9 @@ void App::draw_sc_details(double time)
     }
     if (screen_ != Screen::States && screen_ != Screen::Main) /* (Main: the page closing) */
     {
-        std::vector<std::pair<Glyph, std::string>> right = {{kKeyL2R2, "Other Games"}};
-        if (details_achievements(game).valid())
-            right.insert(right.begin() + 1, {Glyph::Square, "Achievements"});
+        std::vector<std::pair<Glyph, std::string>> right;
+        if (details_achievements(game).valid() || can_have_achievements(game))
+            right.push_back({Glyph::Square, "Achievements"});
         draw_prompts({{Glyph::DPad, "Browse"}, {Glyph::Cross, "Confirm"}, {Glyph::Circle, "Back"}}, right, "");
     }
 }
@@ -886,14 +897,26 @@ void App::draw_starcube(double time)
     g.background();
     g.set_intro(intro_fade_, intro_dy_);
     const float zoom = sc_zoom_;
-    if (sc_home_ || zoom < 0.999f)
+    const bool under = ach_page(); /* the achievements page, and what it came over */
+    if (under)
+    {
+        ach_case_ = 1;
+        ach_behind(true);
+    }
+    if ((sc_home_ || zoom < 0.999f) && !(under && ach_k_ >= 0.999f))
         draw_sc_home(time, zoom);
     const float page = sstep(0.35f, 1.0f, zoom);
+    const bool full = screen_ == Screen::TileArt || screen_ == Screen::ArtSearch; /* (panels over all of it) */
     if (page > 0.002f)
     {
         const std::string names[4] = {tr("Games"), tr("Calendar"), tr("Memory Cards"), tr("Settings")};
         g.set_layer(0, 0, page);
-        draw_sc_header(names[sc_calendar_ ? 1 : sc_face_of_tab()], time);
+        if (!full)
+        {
+            ach_behind(false);
+            draw_sc_header(names[sc_calendar_ ? 1 : sc_face_of_tab()], time);
+            ach_behind(under);
+        }
         float dx = 0, dy = 0, fade = page;
         if (tab_anim_ > 0)
         {
@@ -914,7 +937,9 @@ void App::draw_starcube(double time)
         layer_dx_ = dx;
         layer_dy_ = dy;
         layer_fade_ = fade;
-        if (screen_ == Screen::Details || screen_ == Screen::States)
+        if (under && ach_k_ >= 0.999f)
+            ; /* all of it has gone up */
+        else if (screen_ == Screen::Details || screen_ == Screen::States || (screen_ == Screen::Achievements && ach_back_ == Screen::Details))
         {
             draw_sc_details(time);
             if (screen_ == Screen::States)
@@ -924,6 +949,8 @@ void App::draw_starcube(double time)
             draw_browser();
         else if (screen_ == Screen::TileArt)
             draw_tile_art(time);
+        else if (screen_ == Screen::ArtSearch)
+            draw_art_search();
         else if (screen_ == Screen::Shots)
             draw_shots(time);
         else if (screen_ == Screen::Controllers)
@@ -966,8 +993,22 @@ void App::draw_starcube(double time)
             }
     }
     g.set_layer();
+    ach_behind(false);
     g.set_tone(false);
-    draw_island(3); /* 4.5: the island, top right */
+    if (screen_ != Screen::WiiSetup && !full) /* (the time lay over the Controller Hub's Player 4) */
+        draw_island(3); /* 4.5: the island, top right */
+    if (under)
+    {
+        ach_behind(false);
+        draw_ach_page();
+        if (ach_from_details())
+        {
+            ach_case_ = 2;
+            draw_sc_details(time);
+        }
+        ach_case_ = 0;
+        draw_ach_prompts();
+    }
     draw_side_menu();
     draw_dialog();
     draw_ctl_toasts();

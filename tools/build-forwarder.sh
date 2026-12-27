@@ -30,8 +30,23 @@ PS5_PAYLOAD_SDK="$sdk_root" sh "$root/tooling/prospero-clang18" \
 printf '==> [forwarder] %s (%s bytes)\n' "$out/eboot.bin" "$(stat -c %s "$out/eboot.bin")"
 # The home launcher: a payload for the jailbreak's ELF loader (an app can't
 # start another app), built as the notification relay is.
+payload_crt=$(bash "$root/tools/payload-crt.sh")
 PS5_PAYLOAD_SDK="$sdk_root" "$sdk_root/bin/prospero-clang" -Wall -Werror -O2 \
-    -o "$build/home-launcher.elf" "$root/tools/home-launcher/home_launcher.c" -lSceSystemService -lSceUserService
+    -o "$build/home-launcher.elf" -nostartfiles -Wno-unused-command-line-argument "$root/tools/home-launcher/home_launcher.c" -lSceSystemService -lSceUserService "$payload_crt"
 PS5_PAYLOAD_SDK="$sdk_root" "$sdk_root/bin/prospero-strip" "$build/home-launcher.elf"
 cp "$build/home-launcher.elf" "$out/home-launcher.elf"
 printf '==> [forwarder] %s (%s bytes)\n' "$out/home-launcher.elf" "$(stat -c %s "$out/home-launcher.elf")"
+# The tiles' logos: a payload that puts them on the home screen (an app can't reach its database).
+sq="$build/sqlite3.o"
+if [[ ! $sq -nt $root/third_party/sqlite/sqlite3.c ]]; then
+    PS5_PAYLOAD_SDK="$sdk_root" "$sdk_root/bin/prospero-clang" -O2 -w -ffunction-sections -fdata-sections \
+        -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION=1 -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_MAX_MMAP_SIZE=0 \
+        -DSQLITE_TEMP_STORE=3 -DSQLITE_OMIT_DEPRECATED=1 -DSQLITE_OMIT_SHARED_CACHE=1 -DSQLITE_DQS=0 \
+        -c "$root/third_party/sqlite/sqlite3.c" -o "$sq"
+fi
+PS5_PAYLOAD_SDK="$sdk_root" "$sdk_root/bin/prospero-clang" -Wall -Werror -O2 -I"$root/third_party/sqlite" \
+    -o "$build/tile-helper.elf" -nostartfiles -Wno-unused-command-line-argument -Wl,--gc-sections \
+    "$root/tools/tile-helper/tile_helper.c" "$sq" "$payload_crt" -lpthread
+PS5_PAYLOAD_SDK="$sdk_root" "$sdk_root/bin/prospero-strip" "$build/tile-helper.elf"
+cp "$build/tile-helper.elf" "$out/tile-helper.elf"
+printf '==> [forwarder] %s (%s bytes)\n' "$out/tile-helper.elf" "$(stat -c %s "$out/tile-helper.elf")"

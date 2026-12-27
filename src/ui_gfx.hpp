@@ -244,6 +244,15 @@ public:
         intro_fade_ = fade;
         intro_dy_ = dy;
     }
+    /* On top of both: a page going up as the next comes in under it. Not the background. begin() resets it. */
+    void set_scroll(float dy = 0, float fade = 1)
+    {
+        scroll_dy_ = dy;
+        scroll_fade_ = fade;
+    }
+    /* 5.5: the frame before this one stays over it and fades out (called while the new one is drawn):
+     * a page or a pop-up that goes, goes softly. Nothing with Reduced Motion. */
+    void cross_fade(float seconds);
     /* Pictures asked for in the last frames still being read or copied in. */
     bool loading() const;
     bool toned() const { return tone_; }
@@ -488,10 +497,16 @@ private:
         watch_cur_[3] = y1 - y0;
     }
     float intro_fade_ = 1, intro_dy_ = 0;
+    float scroll_dy_ = 0, scroll_fade_ = 1;
     Look look_{};
     Color map_colour(Color c) const;
     bool reduced_motion_ = false;
     std::vector<Vertex> vertices_;
+    std::vector<Vertex> last_vertices_, ghost_vertices_; /* cross_fade */
+    std::vector<Batch> last_batches_, ghost_batches_;
+    float last_push_[20] = {}, ghost_push_[20] = {};
+    float ghost_from_ = 0, ghost_length_ = 0;
+    std::uint64_t ghost_frame_ = 0, ghost_record_ = 0, ghost_began_ = 0;
     std::vector<Batch> batches_;
     bool overflowed_ = false;
 public:

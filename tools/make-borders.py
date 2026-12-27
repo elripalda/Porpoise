@@ -257,17 +257,13 @@ def porpoise():
     img.alpha_composite(glow(glow_mask, 160, (40, 120, 255), 1.0))
     floor = grid_floor((90, 200, 255), 700)
     img.alpha_composite(floor.filter(ImageFilter.GaussianBlur(0.6)))
-    img.alpha_composite(glow(floor.getchannel("A"), 6, (90, 200, 255), 0.6))
-    # The dolphin, large on the left, with its glow.
+    # The dolphin, large on the left, on the left.
     logo = Image.open(os.path.join(ROOT, "tools", "brand", "dolphin-color.png")).convert("RGBA")
     size = 196
     logo = logo.resize((size, size), Image.LANCZOS)
     lx, ly = (PX0 - size) // 2, 170
-    halo = Image.new("L", (W, H), 0)
-    halo.paste(logo.getchannel("A"), (lx, ly))
-    img.alpha_composite(glow(halo, 26, (80, 190, 255), 1.4))
     img.alpha_composite(logo, (lx, ly))
-    # PORPOISE down the right-hand panel, letter-spaced, glowing.
+    # PORPOISE down the right-hand panel, letter-spaced.
     font = ImageFont.truetype(os.path.join(ROOT, "assets", "fonts", "Nunito-ExtraBold.ttf"), 64)
     word = Image.new("L", (900, 110), 0)
     wd = ImageDraw.Draw(word)
@@ -279,14 +275,12 @@ def porpoise():
     wx, wy = PX1 + (W - PX1 - word.width) // 2, (H - word.height) // 2 - 60
     text_mask = Image.new("L", (W, H), 0)
     text_mask.paste(word, (wx, wy))
-    img.alpha_composite(glow(text_mask, 18, (90, 200, 255), 1.3))
     white = Image.new("RGBA", (W, H), (236, 248, 255, 0))
     white.putalpha(text_mask)
     img.alpha_composite(white)
     # A cyan rim round the picture.
     inner = rect_mask((PX0, -20, PX1, H + 20), 10)
     rim = ImageChops.subtract(rect_mask((PX0 - 5, -20, PX1 + 5, H + 20), 12), inner)
-    img.alpha_composite(glow(rim, 16, (60, 190, 255), 1.6))
     line = Image.new("RGBA", (W, H), (170, 230, 255, 0))
     line.putalpha(rim)
     img.alpha_composite(line)

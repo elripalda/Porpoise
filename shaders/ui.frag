@@ -21,6 +21,7 @@ layout(push_constant) uniform Push {
     vec4 extra;  /* still background (0/1), background kind, colour filter, panel style */
     vec4 look0;  /* the theme's first light (rgb), w: its effect strength */
     vec4 look1;  /* the theme's second light (rgb), w: spare */
+    vec4 pass;   /* x: how much of the picture this pass is (1; less: the last screen, fading out over the new one) */
 } pc;
 
 layout(location = 0) out vec4 o;
@@ -1049,7 +1050,8 @@ vec4 liquid_panel(vec2 p, vec2 shape, vec2 quad)
     /* Shadow under everything else. */
     float sa = shadow * (1.0 - c.a);
     c.rgb = (c.rgb * c.a) / max(c.a + sa, 1e-4);
-    c.a = c.a + sa;
+    /* (Faded by its page too: by its tint alone it stayed nearly whole, then went all at once.) */
+    c.a = (c.a + sa) * clamp(v_p2.w, 0.0, 1.0);
     return c;
 }
 
@@ -1262,11 +1264,21 @@ float cs_env(vec3 d, float soft)
     e += 0.14 * cs_light(d, CS_L5, vec2(0.9, 0.55), soft + 0.25);
     return e;
 }
+/* Set by cs_sample: the ray met one of the case's flat faces, away from every edge and groove; and the
+ * picture's step from one pixel to the next, taken once a pixel. */
+bool cs_flat = false, cs_stepped = false;
+vec2 cs_dx = vec2(0.0), cs_dy = vec2(0.0);
 /* The picture, a few samples along the way it's squeezed when it's drawn small (no mipmaps here). */
 vec3 cs_art(vec2 uv)
 {
     vec2 ts = vec2(textureSize(tex, 0));
-    vec2 dx = dFdx(uv), dy = dFdy(uv);
+    if (!cs_stepped)
+    {
+        cs_dx = dFdx(uv);
+        cs_dy = dFdy(uv);
+        cs_stepped = true;
+    }
+    vec2 dx = cs_dx, dy = cs_dy;
     float fx = length(dx * ts), fy = length(dy * ts);
     vec2 major = fx > fy ? dx : dy;
     float f = max(fx, fy);
@@ -1299,39 +1311,56 @@ vec4 cs_sample(vec2 loc)
     vec3 rd = normalize(S - E);
     vec3 ro = cs_rot(E, cy, -sy), rdo = cs_rot(rd, cy, -sy);
     rdo += vec3(1e-6) * (1.0 - step(1e-6, abs(rdo)));
-    vec3 inv = 1.0 / rdo, t0 = (-H - 1.5 - ro) * inv, t1 = (H + 1.5 - ro) * inv;
-    vec3 tmn = min(t0, t1), tmx = max(t0, t1);
+    /* The box the case fills, a pixel around it: a ray past that sees nothing of it. */
+    float px = mm * 1920.0 / pc.screen.x; /* a screen pixel, in millimetres */
+    vec3 inv = 1.0 / rdo, mid = -ro * inv, ext = (H + px) * abs(inv);
+    vec3 tmn = mid - ext, tmx = mid + ext;
     float tn = max(max(tmn.x, tmn.y), tmn.z), tf = min(min(tmx.x, tmx.y), tmx.z);
     if (tn > tf)
         return vec4(0.0);
-    float px = mm * 1920.0 / pc.screen.x; /* a screen pixel, in millimetres */
-    float t = max(tn, 0.0), best = 1e9, tb = t;
-    bool hit = false;
-    for (int i = 0; i < 48; ++i)
+    /* Beta 1: most of a case is flat. A ray that comes in through the middle of the front, the back or
+     * the spine is on the surface already, facing straight out, with nothing near to shade it: no march
+     * (it was up to 60 looks at the model for every pixel, the menus' heaviest part by far). */
+    vec3 tb3 = mid - H * abs(inv);
+    float te = max(max(tb3.x, tb3.y), tb3.z);
+    vec3 p = ro + rdo * te, n = vec3(0.0);
+    float cov = 1.0;
+    vec2 fq = H.xy - abs(p.xy);
+    if (te == tb3.z && min(fq.x, fq.y) > 5.2 && p.x > -H.x + 5.2 && !(p.x > H.x - 5.4 && abs(p.y) < 38.0))
+        n = vec3(0.0, 0.0, p.z < 0.0 ? -1.0 : 1.0);
+    else if (te == tb3.x && p.x < 0.0 && fq.y > 5.2 && abs(p.z) < H.z - 2.3)
+        n = vec3(-1.0, 0.0, 0.0);
+    cs_flat = dot(n, n) > 0.5;
+    if (!cs_flat)
     {
-        float d = cs_sdf(ro + rdo * t, H);
-        if (d < best)
+        float t = max(tn, 0.0), best = 1e9, tb = t;
+        bool hit = false;
+        for (int i = 0; i < 48; ++i)
         {
-            best = d;
-            tb = t;
+            float d = cs_sdf(ro + rdo * t, H);
+            if (d < best)
+            {
+                best = d;
+                tb = t;
+            }
+            if (d < 0.015)
+            {
+                hit = true;
+                break;
+            }
+            t += d * 0.9;
+            if (t > tf)
+                break;
         }
-        if (d < 0.015)
-        {
-            hit = true;
-            break;
-        }
-        t += d * 0.9;
-        if (t > tf)
-            break;
+        cov = hit ? 1.0 : clamp(1.0 - best / px, 0.0, 1.0);
+        if (cov <= 0.0)
+            return vec4(0.0);
+        p = ro + rdo * (hit ? t : tb);
+        const vec2 k = vec2(1.0, -1.0);
+        float eps = max(0.03, px * 0.6); /* no finer than a pixel sees: fine grooves don't shimmer */
+        n = normalize(k.xyy * cs_sdf(p + k.xyy * eps, H) + k.yyx * cs_sdf(p + k.yyx * eps, H) +
+                      k.yxy * cs_sdf(p + k.yxy * eps, H) + k.xxx * cs_sdf(p + k.xxx * eps, H));
     }
-    float cov = hit ? 1.0 : clamp(1.0 - best / px, 0.0, 1.0);
-    if (cov <= 0.0)
-        return vec4(0.0);
-    vec3 p = ro + rdo * (hit ? t : tb);
-    const vec2 k = vec2(1.0, -1.0);
-    float eps = max(0.03, px * 0.6); /* no finer than a pixel sees: fine grooves don't shimmer */
-    vec3 n = normalize(k.xyy * cs_sdf(p + k.xyy * eps, H) + k.yyx * cs_sdf(p + k.yyx * eps, H) +
-                       k.yxy * cs_sdf(p + k.yxy * eps, H) + k.xxx * cs_sdf(p + k.xxx * eps, H));
     vec3 vw = -rd;
     float nv0 = max(dot(cs_rot(n, cy, sy), vw), 0.0);
     /* What's here: the film over the insert (front, back, or round the spine), or bare plastic - and
@@ -1346,7 +1375,7 @@ vec4 cs_sample(vec2 loc)
         return vec4(0.0);
     /* The model's own shade in its recesses: the notch and the grooves read as depth. */
     float ao = 1.0;
-    for (int i = 1; i <= 3; ++i)
+    for (int i = 1; i <= 3 && !cs_flat; ++i)
     {
         float h = 0.9 * float(i * i);
         ao -= 0.22 * max(0.0, h - cs_sdf(p + n * h, H)) / h;
@@ -1414,6 +1443,9 @@ vec4 case3d()
 {
     if (pc.screen.x > 3000.0)
         return cs_sample(v_local);
+    vec4 one = cs_sample(v_local);
+    if (cs_flat)
+        return one; /* (nothing to smooth in the middle of a face) */
     float o = 0.25 * 1920.0 / pc.screen.x;
     vec4 a = cs_sample(v_local + vec2(o, o)), b = cs_sample(v_local - vec2(o, o));
     float al = a.a + b.a;
@@ -1505,7 +1537,7 @@ vec4 shade()
     }
 
     /* K_PANEL: rounded rectangle with vertical gradient, sheen, border, glow. */
-    if (int(pc.extra.w + 0.5) == 1 && v_color.a > 0.05 && v_p2.z < 0.5)
+    if (int(pc.extra.w + 0.5) == 1 && v_color.a > 0.05 * clamp(v_p2.w, 0.0, 1.0) && v_p2.z < 0.5)
         return liquid_panel(p, shape, quad);
     if (int(pc.extra.w + 0.5) >= 2 && v_color.a > 0.02 && v_p2.z < 0.5)
         return frost_panel(p, shape, int(pc.extra.w + 0.5) == 3);
@@ -1537,4 +1569,5 @@ void main()
 {
     o = shade();
     o.rgb = colour_filter(o.rgb);
+    o.a *= pc.pass.x;
 }

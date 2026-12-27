@@ -45,6 +45,8 @@ struct Hooks
      * paused. paused: called once a frame while it is, after the pad was read;
      * returns what to do next. */
     void (*opened)(void *user) = nullptr;
+    /* Asked each frame of the game: open that menu now, without the buttons for it (5.5). */
+    bool (*wants_menu)(void *user) = nullptr;
     int (*paused)(void *user) = nullptr;
     /* Leaving the game: called each frame of the fade to black (amount 0..1),
      * before the frame hook, so the closing work happens behind it. */
@@ -163,6 +165,9 @@ void set_wii(const porpoise::pad::WiiConfig &config);
  * core is unloaded again afterwards, so the next game starts it fresh. */
 /* Whether the last start's Wii System Update didn't finish (asking clears it). */
 bool take_update_failed();
+/* 5.5: the state chosen for the start (Quick Resume's, a slot) didn't load, and the game was
+ * started over; once. */
+bool take_start_state_failed();
 
 Exit run_game(const char *game_path, const Paths &paths = Paths{}, const Hooks &hooks = Hooks{},
               const Playback &playback = Playback{});

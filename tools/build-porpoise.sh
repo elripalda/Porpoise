@@ -25,6 +25,11 @@ core_files=("$root/build/cores/stage/cores/dolphin_libretro.so")
 python3 "$root/tools/core-imports.py" "${core_files[@]}"
 
 echo "==> [porpoise] step 2/3: the title"
+# (save states carry the core's STATE_VERSION: src/porpoise_core.cpp, kDolphinState)
+if [[ -n ${PORPOISE_CORE_SOURCE:-} ]]; then
+    want=$(sed -n 's/^constexpr u32 STATE_VERSION = \([0-9]*\);.*/\1/p' "$PORPOISE_CORE_SOURCE/Source/Core/Core/State.cpp")
+    grep -q "kDolphinState = $want;" src/porpoise_core.cpp || { echo "error: kDolphinState isn't $want" >&2; exit 2; }
+fi
 radv_archive=${RADV_ARCHIVE:-$vulkan_dir/.deps/native/radv-release/lib/libvulkan_radeon.ps5.a}
 [[ -f $radv_archive ]] || { echo "error: RADV is not built: $radv_archive" >&2; exit 2; }
 source "$vulkan_dir/tools/radv-link.sh"
@@ -66,8 +71,9 @@ PY
 # jailbreak's ELF loader to post its trophy-style popups (src/porpoise_notify.cpp),
 # built with the SDK's own link and embedded in eboot.bin as bytes.
 mkdir -p "$root/build/notify-relay"
+payload_crt=$(bash "$root/tools/payload-crt.sh") # (the SDK's own stops at firmware 13.60)
 PS5_PAYLOAD_SDK="$sdk" "$sdk/bin/prospero-clang" -Wall -Werror -O2 -o "$root/build/notify-relay/notify_relay.elf" \
-    "$root/tools/notify-relay/notify_relay.c" -lSceNotification
+    -nostartfiles -Wno-unused-command-line-argument "$root/tools/notify-relay/notify_relay.c" -lSceNotification "$payload_crt"
 PS5_PAYLOAD_SDK="$sdk" "$sdk/bin/prospero-strip" "$root/build/notify-relay/notify_relay.elf"
 python3 - "$root/build/notify-relay/notify_relay.elf" "$root/build/notify_relay_elf.inc" <<'PY'
 import sys
@@ -88,7 +94,7 @@ PY
 # to the ELF loader because an app can't reach the camera; embedded the same way.
 mkdir -p "$root/build/eye-helper"
 PS5_PAYLOAD_SDK="$sdk" "$sdk/bin/prospero-clang" -Wall -Werror -O2 -o "$root/build/eye-helper/eye_helper.elf" \
-    "$root/tools/eye-helper/eye_helper.c"
+    -nostartfiles -Wno-unused-command-line-argument "$root/tools/eye-helper/eye_helper.c" "$payload_crt"
 PS5_PAYLOAD_SDK="$sdk" "$sdk/bin/prospero-strip" "$root/build/eye-helper/eye_helper.elf"
 python3 - "$root/build/eye-helper/eye_helper.elf" "$root/build/eye_helper_elf.inc" <<'PY'
 import sys

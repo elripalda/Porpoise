@@ -281,6 +281,21 @@ std::string read_file(const std::string &path)
     return s;
 }
 
+/* The file that's there already is this one. */
+bool same_there(const std::string &path, std::size_t size, const std::string &want)
+{
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || std::size_t(st.st_size) != size)
+        return false;
+    std::FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f)
+        return false;
+    std::vector<std::uint8_t> body(size);
+    const bool whole = std::fread(body.data(), 1, size, f) == size;
+    std::fclose(f);
+    return whole && sha256(body.data(), body.size()) == want;
+}
+
 void make_dirs(const std::string &path)
 {
     for (std::size_t i = 1; i < path.size(); ++i)
@@ -409,11 +424,20 @@ void *install_worker(void *)
         g_busy = false;
     };
     set(Phase::Installing, 0, files.size());
+    std::size_t seen = 0;
     for (const Entry *e : files)
     {
         const std::string rel = e->name.substr(prefix.size());
         std::vector<std::uint8_t> body;
         const auto want = manifest.find(rel);
+        /* 5.5: nearly all of the three thousand files are the same from one release to the next. Those stay as
+         * they are: writing them all again, one by one, took minutes. */
+        if (want != manifest.end() && rel != "sce_sys/param.json" && same_there(g_app + "/" + rel, e->usize, want->second))
+        {
+            if (++seen % 32 == 0)
+                set(Phase::Installing, seen, files.size());
+            continue;
+        }
         if (!extract(zip, *e, body) ||
             (want != manifest.end() && sha256(body.data(), body.size()) != want->second))
         {
@@ -460,8 +484,9 @@ void *install_worker(void *)
             undo("Porpoise couldn't write its own folder (the console may be full). Nothing was changed.");
             return nullptr;
         }
-        set(Phase::Installing, written.size(), files.size());
+        set(Phase::Installing, ++seen, files.size());
     }
+    ps5::debug::mark(("update: " + std::to_string(written.size()) + " of " + std::to_string(files.size()) + " files are new or changed").c_str());
     /* 4. All of them in place: eboot.bin, then the manifest, last. */
     set(Phase::Finishing, files.size(), files.size());
     std::stable_sort(written.begin(), written.end(), [](const std::string &a, const std::string &b) {

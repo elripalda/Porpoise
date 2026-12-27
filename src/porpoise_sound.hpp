@@ -25,6 +25,8 @@ enum class Effect
 /* Loads <assets>/sounds/: the effects (48 kHz stereo WAV) and the music (Ogg). */
 bool load(const std::string &asset_dir);
 void play(Effect e);
+/* A 48 kHz stereo sound file (.wav, 16-bit; .ogg), at most max_seconds of it. */
+bool load_file(const std::string &path, std::vector<std::int16_t> &frames, float max_seconds);
 /* Stops an effect playing, with a short fade (the boot's hum, skipped). */
 void stop(Effect e);
 /* An effect's sound in place of its own (48 kHz interleaved stereo); a sound

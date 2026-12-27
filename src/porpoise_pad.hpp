@@ -355,6 +355,8 @@ const State &state(int player = 0);
 /* A copy taken under the lock, for the core's own thread. */
 State snapshot(int player);
 bool connected(int player);
+/* 5.5: the system has player 1's controller just now (the PS menu, a pop-up the player opened). */
+bool system_has_it();
 /* A player is here to play: their DualSense, or (4.5 Beta 4) the Move they
  * hold in a Wii game. */
 /* The Controller Hub is showing the players: call every frame it's open (players

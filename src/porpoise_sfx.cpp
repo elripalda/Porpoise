@@ -150,4 +150,49 @@ void make(Set set, std::vector<std::int16_t> out[5])
     }
 }
 
+std::vector<std::int16_t> cue(Cue which)
+{
+    /* A struck bell: the note, and the uneven partials over it that die away sooner. */
+    auto bell = [](Buf &b, float at, int semis, float length, float gain) {
+        const float f = note(semis);
+        tone(b, Sine, at, f, f, length, 0.002f, gain);
+        tone(b, Sine, at, f * 2.0f, f * 2.0f, length * 0.6f, 0.002f, gain * 0.35f);
+        tone(b, Sine, at, f * 2.76f, f * 2.76f, length * 0.32f, 0.001f, gain * 0.22f);
+        tone(b, Sine, at, f * 5.4f, f * 5.4f, length * 0.12f, 0.001f, gain * 0.10f);
+    };
+    switch (which)
+    {
+    case CueStart:
+    {
+        Buf b(0.7f); /* D5, A5: quiet */
+        bell(b, 0, 5, 0.5f, 0.7f);
+        bell(b, 0.09f, 12, 0.55f, 0.7f);
+        return stereo(b, 0.20f);
+    }
+    case CueUnlock:
+    {
+        Buf b(1.5f); /* D5 A5 D6 F#6, the last one ringing */
+        bell(b, 0, 5, 0.5f, 0.7f);
+        bell(b, 0.075f, 12, 0.6f, 0.75f);
+        bell(b, 0.15f, 17, 0.8f, 0.8f);
+        bell(b, 0.26f, 21, 1.2f, 0.95f);
+        noise(b, 0.26f, 0.35f, 0.01f, 7000, true, 0.05f, 11);
+        return stereo(b, 0.36f);
+    }
+    case CueComplete:
+    {
+        Buf b(3.2f); /* the same climb, on up, then the whole chord */
+        const int climb[6] = {5, 9, 12, 17, 21, 24};
+        for (int k = 0; k < 6; ++k)
+            bell(b, 0.085f * float(k), climb[k], 0.7f, 0.6f);
+        for (int s : {-7, 5, 12, 17, 21, 29})
+            bell(b, 0.62f, s, 2.4f, 0.55f);
+        noise(b, 0.62f, 0.9f, 0.02f, 6500, true, 0.07f, 12);
+        return stereo(b, 0.40f);
+    }
+    default:
+        return {};
+    }
+}
+
 } // namespace porpoise::sfx

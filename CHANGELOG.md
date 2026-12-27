@@ -1,5 +1,80 @@
 # Changelog
 
+## 5.5
+
+**The new Dolphin core**
+- **Dolphin 2612**, the newest release (December 25, 2026), with Porpoise's own
+  work for the PS5 carried over.
+- **Shorter stutters** as a game loads new code. In Dolphin's own tests the
+  worst ones take about a third less time.
+- **Shaders are ready before a game starts**, and kept for the next time.
+- **Games start faster**, and much faster from the second time on.
+- Dolphin's latest fixes for individual games, surround sound and the Wii
+  Remote's speaker.
+- **Ten new screen filters:** CRT Pi and CRT Lottes, which came with Dolphin
+  2612, and Studio Monitor, Living Room TV, Comic, Painting, Cinema, Noir,
+  Newsprint and Black-and-White TV.
+
+**Menus**
+- **Smoother**, at 4K and 120 Hz most of all. They move at the same speed on 50,
+  60 and 120 Hz, and pages and pop-ups fade into each other in every look.
+- **One look for every pop-up**, with one keyboard: Online, network shares,
+  codes, DNS, the Wii Menu, folders, updates and save states match the rest, in
+  every theme.
+- The side menu opens at the top, with RetroAchievements in it and Settings on
+  Triangle.
+- Long help is shown whole in every language, and pages line up with each other.
+
+**Controllers**
+- **A new Controller Hub.** Pick what you're holding, then what the game sees.
+  Everything can be reached with the D-pad, for all four players.
+- **A code for each player's phone.** Connect Your Phone shows players 1 to 4,
+  each with a code. A phone comes back as the same player, and can change player
+  from its own guide.
+
+**Achievements**
+- **See a game's achievements before you play it.** A new page slides in under a
+  game, in the style of each theme, and My Achievements has all your games in
+  one place. The ones you've unlocked can be hidden.
+- **Sign in with your phone** by scanning a code, or with the controller.
+- **Pop-ups like the PS5's own trophies**, with their own picture. Open one with
+  the PS button to see that achievement in the game's list.
+- **Achievement Sounds:** the PS5's, RetroAchievements', Porpoise's or your own.
+
+**The PS5's home screen**
+- **A new icon and backdrop** for Porpoise, with its logo on its page.
+- **Tiles** can use art from SteamGridDB (with your own free key) and from
+  LaunchBox, which has 16:9 backdrops and needs no key. They can have a logo on
+  their page, and Settings lists the ones you've made.
+
+**In a game**
+- **Frame Generation Rate:** up to 4x, so a 30 fps game can show 120 on a 120 Hz
+  TV. V-Sync and Frame Generation ask about each other.
+- **Mods.** Mods made for Riivolution work from `/data/porpoise/mods`. A Wii
+  game's settings have a Mods page with every choice its mods offer. The game's
+  own file isn't changed.
+- **Side Panels** beside 4:3 games: Walnut, Light Oak, Wood Paneling, Rosewood
+  Console TV, Hi-Fi Speakers, Cassette Deck, Stitched Leather, Indigo Plastic,
+  Porpoise Tide and Porpoise Ink, with a preview in Settings.
+- **Hacked games** stay apart from the original: a cover named after the file is
+  used before the disc ID's, and Details shows the file's name and format. Allow
+  Mismatched Regions (Console and Online) is for the ones that need it (#48,
+  #52, #53).
+- Save states and Quick Resume are safer.
+- The European Resident Evil disc starts with settings that keep it going (#59).
+
+**Setup**
+- **An installer:** one file, sent to the PS5 like any payload, puts Porpoise on
+  the console or updates it in moments, writing only what changed, and says how
+  far along it is. Updates from Settings do the same from now on.
+- **Firmware 14.00 to 14.42.** The installer, the pop-ups, the PS3 Eye helper
+  and the home screen tiles are ready for the new jailbreaks.
+- **PS5 Pro:** a new install starts at a higher resolution, with Dynamic
+  Resolution to keep the speed up.
+
+Something off? Keep sending your logs (Settings, About, Report a Bug). They're
+how every build gets better.
+
 ## 5.1
 
 Everything from the 5.0.1 and 5.1 test builds. The Dolphin core is the

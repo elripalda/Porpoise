@@ -22,8 +22,12 @@ the phone opens a page that the PS5 itself serves.
 4. The code on the TV closes by itself once the phone is on. A phone icon in
    the top-right corner of Porpoise shows each phone that's connected.
 
-Up to four phones, players 1 to 4 in the order they connect. The Remote's four
-lights show which player a phone is.
+Up to four phones. Left and right on the TV change whose code is shown, players
+1 to 4, and after a phone joins the next free player's code comes up. The
+Remote's four lights show which player a phone is. A phone that leaves and
+comes back is the same player again. To change player, open the guide on the
+phone (the **i** button) and choose another number; if someone has it, the two
+swap.
 
 To stop the "not private" warning, open the guide on the phone (the **i**
 button), tap **Trust Porpoise** and follow the steps for your phone. The

@@ -109,16 +109,6 @@ bool dotted_quad(const std::string &text)
     return parts == 3 && value >= 0;
 }
 
-void dots(Gfx &g, float x, float y, double time, bool still, Color c)
-{
-    for (int i = 0; i < 3; ++i)
-    {
-        const float wave = still ? 0.0f : std::max(0.0f, std::sin(float(time) * 7.0f - float(i) * 0.9f));
-        g.panel(x + 9 + float(i) * 24 - 8, y - 9.0f * wave - 8, 16, 16,
-                with_alpha(c, 0.4f + 0.6f * (still ? 1.0f : wave)), 1, 8);
-    }
-}
-
 /* The WiiConnect24 channels, by their IDs' first three letters. */
 struct WcChannel
 {
@@ -504,283 +494,263 @@ void App::draw_hub()
     p.anim = still ? 1.0f : std::min(1.0f, p.anim + float(ui_dt_) * 6.0f); /* (open in 1/6 s, at 60 or 120 Hz) */
     const float t = ease_out(p.anim);
     p.slide = still ? float(p.mode) : smooth(p.slide, float(p.mode), ui_dt_, 14.0f);
-    const Color hint = rgba(0x8A96C8), good = rgba(0x7CF0A6);
-    g.set_layer();
-    g.panel(0, 0, 1920, 1080, rgba(0x02040C, 0.66f * t), 1, 0);
-    g.set_layer(0, 24.0f * (1.0f - t), t);
-
-    const float w = 1640, h = 840, x = 960 - w * 0.5f, y = p.typing ? 26.0f : 96.0f;
-    Glass face;
-    face.tint = rgba(0x13307F, 0.93f);
-    face.rim = rgba(0x8BD9FF);
-    face.radius = kR;
-    face.rim_w = 2.4f;
-    face.glow = 14;
-    face.phase = 0.4f;
-    const float shown_h = p.typing ? 300.0f : h;
-    glass_block(g, 960, y + shown_h * 0.5f, w, shown_h, 18, 0, 0, 42, face);
-
-    /* The title, and where the next game goes online. */
-    const bool custom_on = settings_ && settings_->online_custom && !settings_->online_dns.empty();
-    std::string chosen_name;
-    for (const auto &s : p.servers)
-        if (settings_ && s.second == settings_->online_dns)
-            chosen_name = s.first;
-    g.text_mid(Font::Bold, ts(44), x + 56, y + 62, kWhite, Align::Left, tr("Online"));
-    {
-        const std::string state = custom_on ? trf("Wii games go online through {name}",
-                                                  {{"name", chosen_name.empty() ? settings_->online_dns : chosen_name}})
-                                            : tr("Wii games go online their own way");
-        g.text_mid(Font::SemiBold, ts(24), x + w - 56, y + 62, custom_on ? good : hint, Align::Right,
-                   fit(g, Font::SemiBold, ts(24), state, 760));
-    }
-
     if (p.typing)
     {
-        /* Typing a server's name, then its address. */
-        const float fx = x + 56, fw = w - 112;
-        g.text_mid(Font::SemiBold, ts(28), fx, y + 128, kSoft, Align::Left,
-                   p.typing == 1 ? tr("The server's name (any name you like)")
-                                 : trf("{name}'s DNS server, as its instructions give it", {{"name", p.name}}));
-        g.panel(fx, y + 156, fw, 66, rgba(0x07102E, 0.85f), 1, kR, kIcy, 2.2f, 8, 0.2f);
-        float tx = fx + 24;
-        if (!p.text.empty())
-            tx += g.text_mid(Font::SemiBold, ts(30), tx, y + 189, kWhite, Align::Left, p.text);
-        else
-            g.text_mid(Font::Regular, ts(26), tx + 6, y + 189, hint, Align::Left,
-                       p.typing == 1 ? tr("Like Dawnofthed WFC") : tr("Like 192.168.1.2"));
-        if (std::fmod(time_, 1.0) < 0.6)
-            g.panel(tx + 3, y + 171, 3, 36, kIcy, 1, 0);
-        if (!p.message.empty())
-            g.text_mid(Font::SemiBold, ts(24), fx, y + 252, kDanger, Align::Left,
-                       fit(g, Font::SemiBold, ts(24), p.message, fw));
-        draw_keyboard(p.kb, y + shown_h + 40, face);
-        g.set_layer();
-        drawing_dialog_ = true;
-        draw_prompts({{Glyph::Cross, "Type"}, {Glyph::Square, "Delete"},
-                      {Glyph::Triangle, p.kb.numeric ? "Letters" : "Space"}},
-                     {{Glyph::Circle, "Cancel"}, {Glyph::Options, p.typing == 1 ? "Next" : "Save"}}, "");
-        drawing_dialog_ = false;
+        /* A server's name, then its address. */
+        std::string title = p.edit >= 0 ? p.servers[std::size_t(p.edit)].first : tr("Add a Server\xE2\x80\xA6");
+        if (title.size() > 3 && title.compare(title.size() - 3, 3, "\xE2\x80\xA6") == 0)
+            title.resize(title.size() - 3);
+        draw_name_box(title, p.text,
+                      p.typing == 1 ? tr("The server's name (any name you like)")
+                                    : trf("{name}'s DNS server, as its instructions give it", {{"name", p.name}}),
+                      p.kb, p.typing == 1 ? tr("Next") : tr("Save"), p.message,
+                      p.typing == 1 ? tr("Like Dawnofthed WFC") : tr("Like 192.168.1.2"));
         return;
     }
+    const CardPal c = card_pal();
+    const PopInk ink = pop_ink(c);
+    const Color teal = rgba(0x35D2FF), hint = ink.hint, good = ink.good;
+    g.set_layer();
+    in_true_color([&] { pop_veil(c, t); });
+    g.set_layer(0, 24.0f * (1.0f - t), t);
 
-    /* The four ways in, as cards. */
-    const std::vector<std::pair<std::string, std::string>> &coded = p.coded;
-    std::vector<std::string> channels;
-    if (lib_)
-        for (const WcChannel &c : kChannels)
-            for (const Game &gm : lib_->games())
-                if (!gm.kind.empty() && gm.id.compare(0, 3, c.id) == 0)
+    const float w = 1640, h = 840, x = 960 - w * 0.5f, y = 96;
+    in_true_color([&] {
+        pop_card(c, x, y, w, h);
+
+        /* The title, and where the next game goes online. */
+        const bool custom_on = settings_ && settings_->online_custom && !settings_->online_dns.empty();
+        std::string chosen_name;
+        for (const auto &s : p.servers)
+            if (settings_ && s.second == settings_->online_dns)
+                chosen_name = s.first;
+        g.text_mid(Font::ExtraBold, ts(40), x + 56, y + 64, c.title, Align::Left, tr("Online"));
+        {
+            const std::string state = custom_on ? trf("Wii games go online through {name}",
+                                                      {{"name", chosen_name.empty() ? settings_->online_dns : chosen_name}})
+                                                : tr("Wii games go online their own way");
+            g.text_mid(Font::SemiBold, ts(24), x + w - 56, y + 64, custom_on ? good : hint, Align::Right,
+                       fit(g, Font::SemiBold, ts(24), state, 760));
+        }
+
+        /* The four ways in, as cards. */
+        const std::vector<std::pair<std::string, std::string>> &coded = p.coded;
+        std::vector<std::string> channels;
+        if (lib_)
+            for (const WcChannel &c : kChannels)
+                for (const Game &gm : lib_->games())
+                    if (!gm.kind.empty() && gm.id.compare(0, 3, c.id) == 0)
+                    {
+                        channels.push_back(tr(c.name));
+                        break;
+                    }
+        const float cx0 = x + 56, cw = 450, ch = 150, cgap = 18, cy0 = y + 120;
+        const char *const titles[ModeCount] = {"Custom Server", "WiiLink WFC", "Wiimmfi", "WiiConnect24"};
+        const Color accents[ModeCount] = {rgba(0x35D2FF), rgba(0x3CCB7F), rgba(0xF2B33D), rgba(0x9B7BFF)};
+        for (int m = 0; m < ModeCount; ++m)
+        {
+            const float cy = cy0 + float(m) * (ch + cgap);
+            const bool here = p.mode == m, focus = here && !p.inside;
+            /* (the one whose page this is, while the D-pad is in it: a thinner edge) */
+            g.panel(cx0, cy, cw, ch, here ? with_alpha(teal, c.light ? 0.16f : 0.14f) : with_alpha(c.tile, c.tile.a * 1.3f), 1, 22,
+                    here ? with_alpha(teal, focus ? 1.0f : 0.55f) : c.edge, focus ? 3.0f : here ? 1.8f : 1.2f);
+            g.panel(cx0 + 22, cy + 34, 7, ch - 68, accents[m], 1, 3.5f);
+            g.text_mid(Font::Bold, ts(30), cx0 + 52, cy + 54, c.title, Align::Left,
+                       fit(g, Font::Bold, ts(30), tr(titles[m]), cw - 80));
+            std::string status;
+            bool lit = false;
+            switch (m)
+            {
+            case ModeCustom:
+                lit = custom_on;
+                status = custom_on ? trf("On \xE2\x80\xA2 {name}", {{"name", chosen_name.empty() ? settings_->online_dns
+                                                                                                   : chosen_name}})
+                                   : p.servers.empty() ? tr("Add your community's server") : tr("Off");
+                break;
+            case ModeWiiLink:
+                lit = !coded.empty();
+                status = coded.empty() ? tr("A code for each game")
+                                       : plural((long long)coded.size(), "1 game with a code", "{n} games with a code");
+                break;
+            case ModeWiimmfi:
+                status = tr("Games patched on a computer");
+                break;
+            default:
+                lit = settings_ && settings_->wii_online;
+                status = lit ? (channels.empty() ? tr("On") : plural((long long)channels.size(), "On \xE2\x80\xA2 1 channel",
+                                                                        "On \xE2\x80\xA2 {n} channels"))
+                             : tr("Off");
+                break;
+            }
+            g.text_mid(Font::SemiBold, ts(24), cx0 + 52, cy + 100, lit ? good : c.body, Align::Left,
+                       fit(g, Font::SemiBold, ts(24), status, cw - 80));
+        }
+
+        /* The chosen card's page. */
+        const float px = cx0 + cw + 40, pw = x + w - 56 - px, py = y + 120;
+        float ly = py;
+        auto paragraph = [&](const std::string &text, Color col, int lines) {
+            for (const std::string &l : wrap(g, Font::Regular, ts(25), text, pw, std::size_t(lines)))
+            {
+                g.text_mid(Font::Regular, ts(25), px, ly + 16, col, Align::Left, l);
+                ly += 34;
+            }
+            ly += 12;
+        };
+        auto row_box = [&](int index, const std::string &label, const std::string &value, Color value_color,
+                           float indent = 0) {
+            const bool on = p.inside && p.row == index;
+            pop_tile(c, px, ly, pw, 64, 20, on);
+            const float vw = value.empty() ? 0.0f : std::min(g.measure(Font::SemiBold, ts(26), value), pw * 0.45f);
+            g.text_mid(Font::SemiBold, ts(28), px + 26 + indent, ly + 32, c.title, Align::Left,
+                       fit(g, Font::SemiBold, ts(28), label, pw - vw - 80 - indent));
+            if (!value.empty())
+                g.text_mid(Font::SemiBold, ts(26), px + pw - 26, ly + 32, value_color, Align::Right,
+                           fit(g, Font::SemiBold, ts(26), value, pw * 0.45f));
+            ly += 74;
+        };
+
+        if (p.mode == ModeCustom)
+        {
+            paragraph(tr("Play on a community's own server, as on a real Wii: pick its DNS server here. Porpoise sends "
+                         "Wii games to it, and fixes the secure connection they ask for, so no game needs a cheat file."),
+                      c.body, 3);
+            row_box(0, tr("Custom Server"), settings_ && settings_->online_custom ? tr("On") : tr("Off"),
+                    settings_ && settings_->online_custom ? good : hint);
+            /* The servers: three at a time around the one in focus (with the rows
+             * under them and the note, the page's height). */
+            const int n = int(p.servers.size());
+            constexpr int kShown = 3;
+            int first = 0;
+            if (p.inside && p.row >= 1 && p.row <= n)
+                first = std::clamp(p.row - 1 - kShown + 1, 0, std::max(0, n - kShown));
+            else if (p.inside && p.row > n)
+                first = std::max(0, n - kShown);
+            for (int i = first; i < n && i < first + kShown; ++i)
+            {
+                const auto &s = p.servers[std::size_t(i)];
+                const bool chosen = settings_ && s.second == settings_->online_dns;
+                const float row_y = ly;
+                row_box(1 + i, s.first, s.second, chosen ? good : hint, 34);
+                /* A dot before its name: filled for the one in use. */
+                g.panel(px + 26, row_y + 23, 18, 18, chosen ? good : with_alpha(c.body, 0.0f), 1, 9, chosen ? good : hint, 1.8f);
+            }
+            /* How many there are, when not all show: beside Add. */
+            row_box(1 + n, tr("Add a Server\xE2\x80\xA6"),
+                    n > kShown ? trf("{a}-{b} of {n}", {{"a", std::to_string(first + 1)},
+                                                        {"b", std::to_string(std::min(n, first + kShown))},
+                                                        {"n", std::to_string(n)}})
+                               : std::string(),
+                    hint);
+            std::string test_value;
+            Color test_color = hint;
+            if (p.test)
+            {
+                std::lock_guard<std::mutex> lock(p.test->m);
+                if (p.test->done)
                 {
-                    channels.push_back(tr(c.name));
-                    break;
+                    test_value = p.test->result > 0   ? trf("Answers in {ms} ms", {{"ms", std::to_string(p.test->ms)}})
+                                 : p.test->result == 0 ? tr("Answers, without Nintendo's")
+                                                       : tr("No answer");
+                    test_color = p.test->result > 0 ? good : ink.bad;
                 }
-    const float cx0 = x + 48, cw = 450, ch = 150, cgap = 18, cy0 = y + 120;
-    const char *const titles[ModeCount] = {"Custom Server", "WiiLink WFC", "Wiimmfi", "WiiConnect24"};
-    const Color accents[ModeCount] = {rgba(0x5CD3FF), rgba(0x7CF0A6), rgba(0xFFC857), rgba(0xB89BFF)};
-    for (int m = 0; m < ModeCount; ++m)
-    {
-        const float cy = cy0 + float(m) * (ch + cgap);
-        const bool here = p.mode == m, focus = here && !p.inside;
-        g.panel(cx0, cy, cw, ch, focus ? rgba(0x1F63F0, 0.92f) : here ? rgba(0x183C9E, 0.75f) : rgba(0x07102E, 0.55f),
-                1, kR, focus ? kIcy : here ? with_alpha(accents[m], 0.9f) : rgba(0x3D5AB0, 0.8f),
-                focus ? 2.4f : 1.4f, focus ? 10 : 0, focus ? 0.25f : 0.0f);
-        g.panel(cx0 + 18, cy + 22, 8, ch - 44, accents[m], 1, 4);
-        g.text_mid(Font::Bold, ts(32), cx0 + 50, cy + 52, kWhite, Align::Left,
-                   fit(g, Font::Bold, ts(32), tr(titles[m]), cw - 80));
-        std::string status;
-        bool lit = false;
-        switch (m)
-        {
-        case ModeCustom:
-            lit = custom_on;
-            status = custom_on ? trf("On \xE2\x80\xA2 {name}", {{"name", chosen_name.empty() ? settings_->online_dns
-                                                                                               : chosen_name}})
-                               : p.servers.empty() ? tr("Add your community's server") : tr("Off");
-            break;
-        case ModeWiiLink:
-            lit = !coded.empty();
-            status = coded.empty() ? tr("A code for each game")
-                                   : plural((long long)coded.size(), "1 game with a code", "{n} games with a code");
-            break;
-        case ModeWiimmfi:
-            status = tr("Games patched on a computer");
-            break;
-        default:
-            lit = settings_ && settings_->wii_online;
-            status = lit ? (channels.empty() ? tr("On") : plural((long long)channels.size(), "On \xE2\x80\xA2 1 channel",
-                                                                    "On \xE2\x80\xA2 {n} channels"))
-                         : tr("Off");
-            break;
-        }
-        g.text_mid(Font::SemiBold, ts(24), cx0 + 50, cy + 102, lit ? good : kSoft, Align::Left,
-                   fit(g, Font::SemiBold, ts(24), status, cw - 80));
-    }
-
-    /* The chosen card's page. */
-    const float px = cx0 + cw + 40, pw = x + w - 56 - px, py = y + 120;
-    float ly = py;
-    auto paragraph = [&](const std::string &text, Color c, int lines) {
-        for (const std::string &l : wrap(g, Font::Regular, ts(25), text, pw, std::size_t(lines)))
-        {
-            g.text_mid(Font::Regular, ts(25), px, ly + 16, c, Align::Left, l);
-            ly += 34;
-        }
-        ly += 12;
-    };
-    auto row_box = [&](int index, const std::string &label, const std::string &value, Color value_color,
-                       float indent = 0) {
-        const bool on = p.inside && p.row == index;
-        g.panel(px, ly, pw, 64, on ? rgba(0x1F63F0, 0.9f) : rgba(0x0E1C55, 0.55f), 0.8f, kR,
-                on ? kIcy : rgba(0x3D5AB0, 0.7f), on ? 2.0f : 1.2f, on ? 8 : 0, on ? 0.2f : 0.0f);
-        const float vw = value.empty() ? 0.0f : std::min(g.measure(Font::SemiBold, ts(26), value), pw * 0.45f);
-        g.text_mid(Font::SemiBold, ts(28), px + 26 + indent, ly + 32, on ? kWhite : kSoft, Align::Left,
-                   fit(g, Font::SemiBold, ts(28), label, pw - vw - 80 - indent));
-        if (!value.empty())
-            g.text_mid(Font::SemiBold, ts(26), px + pw - 26, ly + 32, value_color, Align::Right,
-                       fit(g, Font::SemiBold, ts(26), value, pw * 0.45f));
-        ly += 74;
-    };
-
-    if (p.mode == ModeCustom)
-    {
-        paragraph(tr("Play on a community's own server, as on a real Wii: pick its DNS server here. Porpoise sends "
-                     "Wii games to it, and fixes the secure connection they ask for, so no game needs a cheat file."),
-                  kSoft, 3);
-        row_box(0, tr("Custom Server"), settings_ && settings_->online_custom ? tr("On") : tr("Off"),
-                settings_ && settings_->online_custom ? good : hint);
-        /* The servers: three at a time around the one in focus (with the rows
-         * under them and the note, the page's height). */
-        const int n = int(p.servers.size());
-        constexpr int kShown = 3;
-        int first = 0;
-        if (p.inside && p.row >= 1 && p.row <= n)
-            first = std::clamp(p.row - 1 - kShown + 1, 0, std::max(0, n - kShown));
-        else if (p.inside && p.row > n)
-            first = std::max(0, n - kShown);
-        for (int i = first; i < n && i < first + kShown; ++i)
-        {
-            const auto &s = p.servers[std::size_t(i)];
-            const bool chosen = settings_ && s.second == settings_->online_dns;
-            const float row_y = ly;
-            row_box(1 + i, s.first, s.second, chosen ? good : hint, 34);
-            /* A dot before its name: filled for the one in use. */
-            g.panel(px + 24, row_y + 23, 18, 18, chosen ? good : rgba(0x3D5AB0, 0.0f), 1, 9,
-                    chosen ? good : rgba(0x8A96C8), 1.8f);
-        }
-        /* How many there are, when not all show: beside Add. */
-        row_box(1 + n, tr("Add a Server\xE2\x80\xA6"),
-                n > kShown ? trf("{a}-{b} of {n}", {{"a", std::to_string(first + 1)},
-                                                    {"b", std::to_string(std::min(n, first + kShown))},
-                                                    {"n", std::to_string(n)}})
-                           : std::string(),
-                hint);
-        std::string test_value;
-        Color test_color = hint;
-        if (p.test)
-        {
-            std::lock_guard<std::mutex> lock(p.test->m);
-            if (p.test->done)
+            }
+            const float test_y = ly;
+            row_box(2 + n, tr("Test the Server"), test_value, test_color);
+            if (p.test && !p.test->done)
+                pop_dots(px + pw - 92, test_y + 32, time_, still);
+            row_box(3 + n, tr("Secure Connection Fix"), settings_ && settings_->online_https ? tr("On") : tr("Off"),
+                    settings_ && settings_->online_https ? good : hint);
+            /* What the row in focus does, or what just happened. */
+            std::string note = p.message;
+            if (note.empty() && p.test && p.test->done && p.inside && p.row == 2 + n)
             {
-                test_value = p.test->result > 0   ? trf("Answers in {ms} ms", {{"ms", std::to_string(p.test->ms)}})
-                             : p.test->result == 0 ? tr("Answers, without Nintendo's")
-                                                   : tr("No answer");
-                test_color = p.test->result > 0 ? good : kDanger;
+                std::lock_guard<std::mutex> lock(p.test->m);
+                note = p.test->result > 0
+                           ? trf("It sends Nintendo's login server to {address}: ready to play.",
+                                 {{"address", p.test->address}})
+                       : p.test->result == 0
+                           ? tr("It answered, but doesn't know Nintendo's servers. Check the address in its instructions.")
+                           : trf("Nothing came back from {server}. Check the address, and that the console is online.",
+                                 {{"server", p.test->server}});
+            }
+            if (note.empty() && p.inside)
+            {
+                if (p.row == 0)
+                    note = tr("On, every Wii game goes online through the chosen server. Off, each goes its own way.");
+                else if (p.row >= 1 && p.row <= n)
+                    note = tr("Cross uses this server. Triangle changes it, Square takes it off the list.");
+                else if (p.row == 3 + n)
+                    note = tr("Wii games ask for a secure connection that only Nintendo's servers could make. The fix "
+                              "turns it into a plain one, which community servers take. Leave it on unless your "
+                              "server's instructions say otherwise.");
+            }
+            if (!note.empty())
+                for (const std::string &l : wrap(g, Font::SemiBold, ts(23), note, pw, 3))
+                {
+                    g.text_mid(Font::SemiBold, ts(23), px, ly + 14, ink.accent, Align::Left, l);
+                    ly += 30;
+                }
+        }
+        else if (p.mode == ModeWiiLink)
+        {
+            paragraph(tr("WiiLink WFC has a code for each game it runs. On its website, find your game, download the "
+                         "code for your version, and save it as the game's ID with .txt (like RMCE01.txt) in "
+                         "/data/porpoise/cheats. Porpoise turns it on for that game; it shows in the game's Cheats."),
+                      c.body, 5);
+            paragraph(tr("Turn Custom Server off for WiiLink WFC: its code finds the server by itself."), hint, 2);
+            g.text_mid(Font::Bold, ts(26), px, ly + 14, c.title, Align::Left, tr("Your Wii games with a code"));
+            ly += 46;
+            if (coded.empty())
+                paragraph(tr("None yet."), hint, 1);
+            for (std::size_t i = 0; i < coded.size() && i < 6; ++i)
+            {
+                const auto &[title, id] = coded[i];
+                pop_tile(c, px, ly, pw, 54, 18, false);
+                g.text_mid(Font::SemiBold, ts(26), px + 22, ly + 27, c.title, Align::Left,
+                           fit(g, Font::SemiBold, ts(26), title, pw - 200));
+                g.text_mid(Font::Regular, ts(22), px + pw - 22, ly + 27, hint, Align::Right, id);
+                ly += 62;
+            }
+            if (coded.size() > 6)
+                paragraph(plural((long long)(coded.size() - 6), "and 1 more", "and {n} more"), hint, 1);
+        }
+        else if (p.mode == ModeWiimmfi)
+        {
+            paragraph(tr("Wiimmfi is the biggest home for Mario Kart Wii online. On Dolphin, and so in Porpoise, it "
+                         "needs two things done on a computer:"),
+                      c.body, 3);
+            paragraph(tr("1. Patch your game with Wiimmfi's patcher."),
+                      c.title, 2);
+            paragraph(tr("2. Wiimmfi may also want your own Wii's system data (a NAND backup made with BootMii): "
+                         "import it in Settings > Console > Wii System Data."),
+                      c.title, 3);
+            paragraph(tr("Then turn Custom Server off and start the patched game: it finds Wiimmfi by itself. Packs "
+                         "with servers of their own, like Retro Rewind, also want Custom Server off."),
+                      hint, 3);
+        }
+        else
+        {
+            paragraph(tr("The Wii's WiiConnect24 channels, back through WiiLink's servers: the weather, the news, polls "
+                         "and more. The channels themselves are WADs from your own console, in your games."),
+                      c.body, 4);
+            row_box(0, tr("WiiConnect24 Channels"), settings_ && settings_->wii_online ? tr("On") : tr("Off"),
+                    settings_ && settings_->wii_online ? good : hint);
+            g.text_mid(Font::Bold, ts(26), px, ly + 14, c.title, Align::Left, tr("Channels in your library"));
+            ly += 46;
+            if (channels.empty())
+                paragraph(tr("None yet."), hint, 1);
+            for (const std::string &name : channels)
+            {
+                g.text_mid(Font::SemiBold, ts(26), px + 22, ly + 16, c.body, Align::Left, name);
+                ly += 40;
             }
         }
-        const float test_y = ly;
-        row_box(2 + n, tr("Test the Server"), test_value, test_color);
-        if (p.test && !p.test->done)
-            dots(g, px + pw - 110, test_y + 32, time_, still, kIcy);
-        row_box(3 + n, tr("Secure Connection Fix"), settings_ && settings_->online_https ? tr("On") : tr("Off"),
-                settings_ && settings_->online_https ? good : hint);
-        /* What the row in focus does, or what just happened. */
-        std::string note = p.message;
-        if (note.empty() && p.test && p.test->done && p.inside && p.row == 2 + n)
-        {
-            std::lock_guard<std::mutex> lock(p.test->m);
-            note = p.test->result > 0
-                       ? trf("It sends Nintendo's login server to {address}: ready to play.",
-                             {{"address", p.test->address}})
-                   : p.test->result == 0
-                       ? tr("It answered, but doesn't know Nintendo's servers. Check the address in its instructions.")
-                       : trf("Nothing came back from {server}. Check the address, and that the console is online.",
-                             {{"server", p.test->server}});
-        }
-        if (note.empty() && p.inside)
-        {
-            if (p.row == 0)
-                note = tr("On, every Wii game goes online through the chosen server. Off, each goes its own way.");
-            else if (p.row >= 1 && p.row <= n)
-                note = tr("Cross uses this server. Triangle changes it, Square takes it off the list.");
-            else if (p.row == 3 + n)
-                note = tr("Wii games ask for a secure connection that only Nintendo's servers could make. The fix "
-                          "turns it into a plain one, which community servers take. Leave it on unless your "
-                          "server's instructions say otherwise.");
-        }
-        if (!note.empty())
-            for (const std::string &l : wrap(g, Font::SemiBold, ts(23), note, pw, 3))
-            {
-                g.text_mid(Font::SemiBold, ts(23), px, ly + 14, kIcy, Align::Left, l);
-                ly += 30;
-            }
-    }
-    else if (p.mode == ModeWiiLink)
-    {
-        paragraph(tr("WiiLink WFC has a code for each game it runs. On its website, find your game, download the "
-                     "code for your version, and save it as the game's ID with .txt (like RMCE01.txt) in "
-                     "/data/porpoise/cheats. Porpoise turns it on for that game; it shows in the game's Cheats."),
-                  kSoft, 5);
-        paragraph(tr("Turn Custom Server off for WiiLink WFC: its code finds the server by itself."), hint, 2);
-        g.text_mid(Font::Bold, ts(26), px, ly + 14, kWhite, Align::Left, tr("Your Wii games with a code"));
-        ly += 46;
-        if (coded.empty())
-            paragraph(tr("None yet."), hint, 1);
-        for (std::size_t i = 0; i < coded.size() && i < 6; ++i)
-        {
-            const auto &[title, id] = coded[i];
-            g.panel(px, ly, pw, 54, rgba(0x0E1C55, 0.55f), 0.8f, kR, with_alpha(good, 0.6f), 1.2f);
-            g.text_mid(Font::SemiBold, ts(26), px + 22, ly + 27, kWhite, Align::Left,
-                       fit(g, Font::SemiBold, ts(26), title, pw - 200));
-            g.text_mid(Font::Regular, ts(22), px + pw - 22, ly + 27, hint, Align::Right, id);
-            ly += 62;
-        }
-        if (coded.size() > 6)
-            paragraph(plural((long long)(coded.size() - 6), "and 1 more", "and {n} more"), hint, 1);
-    }
-    else if (p.mode == ModeWiimmfi)
-    {
-        paragraph(tr("Wiimmfi is the biggest home for Mario Kart Wii online. On Dolphin, and so in Porpoise, it "
-                     "needs two things done on a computer:"),
-                  kSoft, 3);
-        paragraph(tr("1. Patch your game with Wiimmfi's patcher."),
-                  kWhite, 2);
-        paragraph(tr("2. Wiimmfi may also want your own Wii's system data (a NAND backup made with BootMii): "
-                     "import it in Settings > Console > Wii System Data."),
-                  kWhite, 3);
-        paragraph(tr("Then turn Custom Server off and start the patched game: it finds Wiimmfi by itself. Packs "
-                     "with servers of their own, like Retro Rewind, also want Custom Server off."),
-                  hint, 3);
-    }
-    else
-    {
-        paragraph(tr("The Wii's WiiConnect24 channels, back through WiiLink's servers: the weather, the news, polls "
-                     "and more. The channels themselves are WADs from your own console, in your games."),
-                  kSoft, 4);
-        row_box(0, tr("WiiConnect24 Channels"), settings_ && settings_->wii_online ? tr("On") : tr("Off"),
-                settings_ && settings_->wii_online ? good : hint);
-        g.text_mid(Font::Bold, ts(26), px, ly + 14, kWhite, Align::Left, tr("Channels in your library"));
-        ly += 46;
-        if (channels.empty())
-            paragraph(tr("None yet."), hint, 1);
-        for (const std::string &c : channels)
-        {
-            g.text_mid(Font::SemiBold, ts(26), px + 22, ly + 16, kSoft, Align::Left, c);
-            ly += 40;
-        }
-    }
+    });
 
     g.set_layer();
+    if (dialog_.open)
+        return;
     drawing_dialog_ = true;
     if (!p.inside && hub_rows() > 0)
         draw_prompts({{Glyph::DPad, "Choose"}, {Glyph::Cross, "Open"}}, {{Glyph::Circle, "Close"}}, "");

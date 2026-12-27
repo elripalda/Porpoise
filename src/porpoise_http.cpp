@@ -59,6 +59,7 @@ namespace
 std::mutex g_one_lock;
 std::condition_variable g_one_free;
 bool g_one_busy = false;
+int g_waiting = 0; /* sessions waiting for the one in use to end */
 
 /* 5.0 Beta 3 (issue #44): GameTDB's art when the console's own lookups fail.
  * Jailbreaks that point the console's DNS at a local blocker (Y2JB's
@@ -173,7 +174,9 @@ bool Session::init()
 {
     {
         std::unique_lock<std::mutex> lock(g_one_lock);
+        ++g_waiting;
         g_one_free.wait(lock, [] { return !g_one_busy; });
+        --g_waiting;
         g_one_busy = true;
     }
     locked_ = true;
@@ -225,6 +228,27 @@ void Session::term()
         }
         g_one_free.notify_one();
     }
+}
+
+bool Session::yield()
+{
+    {
+        std::lock_guard<std::mutex> lock(g_one_lock);
+        if (g_waiting == 0)
+            return true;
+    }
+    term();
+    for (int i = 0; i < 100; ++i)
+    {
+        /* until the one waiting has it (a moment), then in line behind it */
+        {
+            std::lock_guard<std::mutex> lock(g_one_lock);
+            if (g_one_busy || g_waiting == 0)
+                break;
+        }
+        usleep(5000);
+    }
+    return init();
 }
 
 int Session::get(const std::string &url, std::vector<std::uint8_t> &out,

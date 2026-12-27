@@ -30,6 +30,7 @@ constexpr int kProbeFrames = 120;  /* about two seconds */
 constexpr double kHeldMs = 0.25;   /* a present that waited at least this was held */
 constexpr long long kReprobeNs = 20000000000LL; /* on its own clock, try the vblank again this often */
 bool g_vsync = true;
+bool g_menus_halved = false; /* (MenuWatch) */
 /* The display's real vblank interval, timed once (enter_vblank): the mode
  * says 60 Hz on a console set to 120 Hz output. 0 until timed. */
 long long g_vblank_interval_ns = 0;
@@ -116,6 +117,67 @@ double measure_display()
     if (g_vsync && porpoise::vk::vblank_ready())
         measure_once(porpoise::vk::display_hz());
     return display_rate_hz();
+}
+
+double menu_hz()
+{
+    const double tv = display_rate_hz();
+    if (g_vsync && tv > 100.0 && tv < 130.0)
+        return g_menus_halved ? tv * 0.5 : tv;
+    return porpoise::vk::refresh_hz();
+}
+
+bool MenuWatch::note(bool late, bool busy)
+{
+    if (busy)
+        return false;
+    if (skip_ > 0)
+    {
+        --skip_;
+        return false;
+    }
+    late_ += late ? 1 : 0;
+    if (++frames_ < 240)
+        return false;
+    bad_ = late_ * 16 > frames_ ? bad_ + 1 : 0;
+    frames_ = late_ = 0;
+    if (bad_ < 3)
+        return false;
+    bad_ = 0;
+    skip_ = 360;
+    return true;
+}
+
+double halve_menus()
+{
+    g_menus_halved = true;
+    ps5::debug::mark("pacer: the menus can't keep 120 Hz here: an even 60 from now on");
+    return menu_hz();
+}
+
+double StepClock::step(double hz)
+{
+    return step_at(hz, now_ns());
+}
+
+double StepClock::step_at(double hz, long long now)
+{
+    const long long gap = now - last_;
+    const bool first = last_ == 0 || gap <= 0 || gap > 250'000'000LL;
+    last_ = now;
+    if (first)
+    {
+        owed_ = 0;
+        return 1.0 / hz;
+    }
+    double passed = double(gap) * hz / 1e9;
+    const double whole = std::round(passed);
+    if (whole >= 1.0 && std::fabs(passed - whole) < 0.15)
+        passed = whole; /* on the display's beat (59.94 against 60 mustn't add up to a skip) */
+    owed_ += passed;
+    const double n = std::clamp(std::round(owed_), 1.0, 4.0);
+    owed_ = std::clamp(owed_ - n, -1.0, 1.0);
+    return n / hz;
 }
 
 double display_rate_hz()

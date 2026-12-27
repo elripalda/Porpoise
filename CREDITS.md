@@ -61,17 +61,19 @@ without him. Details and licenses are under [PS5 platform](#ps5-platform).
 | [libretro/dolphin](https://github.com/libretro/dolphin) | Dolphin packaged as a libretro core, tracking upstream Dolphin | GPL-2.0-or-later |
 | [libretro / RetroArch](https://www.libretro.com) | The libretro API (`libretro.h`) that Porpoise uses to host the Dolphin core | MIT (API headers) |
 | [libretro-core-info](https://github.com/libretro/libretro-core-info) | The Dolphin core's `.info` metadata | MIT |
-| [rcheevos](https://github.com/RetroAchievements/rcheevos) by [RetroAchievements](https://retroachievements.org) | The achievements runtime in Dolphin's RetroAchievements support, built into the PS5 core | MIT |
+| [rcheevos](https://github.com/RetroAchievements/rcheevos) by [RetroAchievements](https://retroachievements.org) | The achievements runtime in Dolphin's RetroAchievements support, built into the PS5 core; 5.5: RetroAchievements' own sounds, which come with Dolphin 2612 | MIT |
 | [ps5-framegen](https://github.com/Swordpdf/ps5-framegen) by **swordpdf** (from PS5SX2 and RPCS3-PS5), with AMD FidelityFX FSR 3's optical flow | Frame Generation (beta): the in-between frames and when to show them (`src/ps5fg`) | GPL-3.0-or-later; shaders MIT |
 | [PS5SX2](https://github.com/Swordpdf/PS5SX2) by **swordpdf** | 5.0: half-resolution optical flow (Frame Generation Quality: Fast) and the cheaper reset, from its ps5_framegen | GPL-3.0-or-later |
 | [PS5SX2](https://github.com/Swordpdf/PS5SX2)'s Lossless Scaling frame generation by **swordpdf**, ported from the [Eden](https://git.eden-emu.dev) emulator (itself after [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk)) | 5.0: Frame Generation Method: Lossless Scaling (`src/lsfg`, `tests/lsfg`); the shaders come from the player's own Lossless.dll | GPL-3.0-or-later |
 | [CroCop86's Porpoise fork](https://github.com/CroCop86/Porpoise-Dolphin-Emulator-for-PS5) by **CroCop86** | 5.0: real Wii Remotes through a Mayflash DolphinBar (hidapi from the title, and its Dolphin patch), Controllers & Accessories, and the Switch 2's GameCube controller by USB and Bluetooth | GPL-3.0-or-later |
+| [crt-pi](https://github.com/libretro/glsl-shaders) by **davej**, by way of Dolphin 2612 (Clownacy) | 5.5: the CRT Pi screen filter (`shaders/quad.frag`) | GPL-2.0-or-later |
+| [CRTS](https://www.shadertoy.com/view/MtSfRK) by **Timothy Lottes**, by way of Dolphin 2612 (hunterk, Clownacy) | 5.5: the CRT Lottes screen filter (`shaders/quad.frag`) | Public domain |
 | **DaniTG** (pull request #43) | 5.0: 5.1 surround sound (Dolby Pro Logic II through Dolphin's decoder, 8-channel output) | GPL-3.0-or-later |
 | **yeager** (pull request #34) | 5.0: the Swedish interface | GPL-3.0-or-later |
 | **ferdy252** (pull requests #38, #39, #40) | 5.0: data-folder move, NAND import and calloc fixes | GPL-3.0-or-later |
 
 Porpoise builds Dolphin from libretro/dolphin revision
-`4d23cf151640eb810cb1b8e9d9fc922cf59c0b87` with one patch,
+`28d9a231d98ebafd5f75bb5c5842bc2ac1796f55` with one patch,
 [`patches/dolphin/ps5-port.patch`](patches/dolphin/ps5-port.patch).
 
 ## PS5 platform
@@ -81,7 +83,8 @@ Porpoise builds Dolphin from libretro/dolphin revision
 | [PS5 RetroArch](https://github.com/mihawk-99/PS5_RetroArch) by **Mihawk (mihawk-99)** | Porpoise began as a fork of it. The Dolphin PS5 port patch, the in-process core loader, threads, memory, crash reports and the build scripts all come from there. | GPL-3.0-or-later |
 | [PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan) by **Mihawk (mihawk-99)** | Vulkan on PS5: the RADV link recipe and linker script | GPL-3.0-or-later |
 | [PS5_Mesa](https://github.com/mihawk-99/PS5_Mesa) by **Mihawk (mihawk-99)**, on [Mesa](https://mesa3d.org) | Mesa's **RADV** Vulkan driver with a PS5 winsys: everything Porpoise and Dolphin draw goes through it | MIT and per-file licenses |
-| [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) by **John Törnblom** and contributors, with [Mihawk's fork](https://github.com/mihawk-99/PS5_PayloadSDK) | The toolchain, headers and platform layer | GPL-3.0-or-later |
+| [SQLite](https://sqlite.org) | 5.5: the home screen's database, for tiles' logos (`third_party/sqlite`, in the tile helper only) | Public domain |
+| [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) by **John Törnblom** and contributors, with [Mihawk's fork](https://github.com/mihawk-99/PS5_PayloadSDK) | The toolchain, headers and platform layer; 5.5: its newest start-up code for the payloads, which knows firmware 14.00 to 14.42 (`third_party/ps5-payload-crt`) | GPL-3.0-or-later |
 | **BlackBearReloaded**: ps5-native-app-boilerplate and ProsperoLight | The native title pipeline: ELF to signed `eboot.bin`, the generated `libc.prx` loader companion | GPL-3.0-or-later |
 | [LLVM](https://llvm.org) libc++, libc++abi, libunwind, compiler-rt | The C++ runtime, linked from the SDK release | Apache-2.0 WITH LLVM-exception |
 | [zlib](https://zlib.net) by Jean-loup Gailly and Mark Adler | Compression | Zlib |
@@ -92,6 +95,8 @@ Porpoise builds Dolphin from libretro/dolphin revision
 | Project | Role in Porpoise | License |
 |---|---|---|
 | [GameTDB](https://www.gametdb.com) and its contributors | Box art, back covers, disc art and game details, downloaded on the console. Nothing from GameTDB ships with Porpoise. | GameTDB terms |
+| [SteamGridDB](https://www.steamgriddb.com) and its community | Home screen art a player picks, downloaded on the console with their own API key. Nothing from SteamGridDB ships with Porpoise. | SteamGridDB terms |
+| [LaunchBox Games Database](https://gamesdb.launchbox-app.com) and its community | Home screen art a player picks, downloaded on the console. Nothing from LaunchBox ships with Porpoise. | LaunchBox terms |
 | [PS5 Button Icons and Controls](https://zacksly.itch.io) by **Zacksly** ([@_Zacksly](https://twitter.com/_Zacksly)) | The DualSense drawings on the button-mapping screen and the in-game Controls tab, and every button icon in the menus. Modified for Porpoise: rendered to PNG, the PlayStation logo and the pack's own labels removed, lines thickened (`tools/make-controller-art.py`; originals in `third_party/zacksly-ps5-icons`). | CC BY 3.0 |
 | [Nunito](https://github.com/googlefonts/nunito) by Vernon Adams, Jacques Le Bailly and contributors | Every word on screen | SIL Open Font License 1.1 |
 | [Noto Sans JP](https://github.com/google/fonts/tree/main/ofl/notosansjp) by Adobe and Google | The Japanese menus (a subset of the characters they use, `tools/make-jp-font.py`) | SIL Open Font License 1.1 |
@@ -130,6 +135,17 @@ Porpoise builds Dolphin from libretro/dolphin revision
   jailbreak's ELF loader by a small relay payload
   (`tools/notify-relay/notify_relay.c`, `src/porpoise_notify.cpp`;
   GPL-3.0-or-later, as PS5SX2's).
+
+- **Gary Riches** ([Art Swap](https://github.com/griches/ps5_artswap)): how a
+  home screen tile gets a logo, which `tools/tile-helper` follows
+  (GPL-3.0-or-later). Found through **ensamvarg360**'s Spela.
+- **EchoStretch** ([dump_installer](https://github.com/EchoStretch/dump_installer))
+  and **drakmor** ([ShadowMountPlus](https://github.com/drakmor/ShadowMountPlus)):
+  how a payload mounts and registers a title, which Porpoise's installer
+  (`tools/installer`) follows. ShadowMountPlus's notes on the PS5's
+  notifications helped with the achievement pop-ups.
+- **phantomptr** ([PS5 Upload](https://github.com/phantomptr/ps5upload)): how a
+  title is taken off the home screen, which `tools/tile-helper` follows.
 
 ## Trademarks
 

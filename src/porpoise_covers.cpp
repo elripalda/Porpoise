@@ -511,6 +511,8 @@ void *run(void *)
             tried = true;
             online = http.init();
         }
+        else if (online)
+            online = http.yield(); /* a page the player opened goes first */
         if (!online)
             break;
 

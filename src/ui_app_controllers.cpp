@@ -676,6 +676,22 @@ App::Action App::update_controllers(bool up, bool down, bool left, bool right)
     return Action::None;
 }
 
+/* A page's name and a line under it. Where the page has the screen to itself (no bar with Porpoise's name over
+ * it), at the top as on the Controller Hub, and the rest of the page moves up with it. */
+void App::page_heading(const std::string &title, const std::string &sub)
+{
+    Gfx &g = *g_;
+    if (!glass() && !revolution())
+    {
+        g.text(Font::Bold, ts(54), 90, 132, kWhite, Align::Left, title);
+        g.text(Font::SemiBold, ts(28), 92, 200, kLavender, Align::Left, fit(g, Font::SemiBold, ts(28), sub, 1740));
+        return;
+    }
+    g.text_mid(Font::Bold, ts(40), 90, 70, kWhite, Align::Left, title);
+    g.text_mid(Font::Regular, ts(24), 90, 112, kLavender, Align::Left, fit(g, Font::Regular, ts(24), sub, 1740));
+    g.set_layer(g.layer_dx(), g.layer_dy() - 88.0f, g.layer_fade());
+}
+
 void App::draw_controllers(double time)
 {
     (void)time;
@@ -688,7 +704,7 @@ void App::draw_controllers(double time)
     const db::Status s = db::status();
     const float k = ts(1.0f);
 
-    g.text(Font::Bold, ts(54), 90, 132, kWhite, Align::Left, tr("Controllers & Accessories"));
+    const float page_dy = g.layer_dy();
     {
         const int pads = porpoise::pad::connected_count();
         std::string sub = plural(pads, "1 DualSense", "{n} DualSense controllers");
@@ -698,7 +714,7 @@ void App::draw_controllers(double time)
             sub += "   \xC2\xB7   " + plural(connected_remotes(s), "1 Wii Remote", "{n} Wii Remotes");
         if (gc::connected())
             sub += "   \xC2\xB7   " + tr(gc::model_name(gc::status().model));
-        g.text(Font::SemiBold, ts(28), 92, 200, kLavender, Align::Left, fit(g, Font::SemiBold, ts(28), sub, 1740));
+        page_heading(tr("Controllers & Accessories"), sub);
     }
 
     /* ---- the list: what's plugged in ---- */
@@ -803,8 +819,9 @@ void App::draw_controllers(double time)
                     {BtnUp, "Up"},         {BtnDown, "Down"},     {BtnLeft, "Left"},     {BtnRight, "Right"},
                     {BtnL1, "L1"},         {BtnR1, "R1"},         {BtnL2, "L2"},         {BtnR2, "R2"},
                     {BtnL3, "L3"},         {BtnR3, "R3"},         {BtnOptions, "Options"}, {BtnTouch, "Touch Pad"}};
+        const float cell = (pw + 20) * 0.25f; /* four across the whole panel */
         for (int i = 0; i < 16; ++i)
-            pill(g, k, px + float(i % 4) * 270, y + float(i / 4) * 56, 250, tr(kPad[i].name), b & kPad[i].bit);
+            pill(g, k, px + float(i % 4) * cell, y + float(i / 4) * 56, cell - 20, tr(kPad[i].name), b & kPad[i].bit);
         y += 4 * 56 + 20;
         para(tr("The DualSense keeps opening Porpoise's menu (Options + touch pad), also with real Wii Remotes."),
              kSoft, px, y, pw);
@@ -1402,6 +1419,7 @@ void App::draw_controllers(double time)
     }
 
     /* ---- the prompts ---- */
+    g.set_layer(g.layer_dx(), page_dy, g.layer_fade());
     if (ctl_sel_ == kSpeakerItem)
         draw_prompts({{Glyph::DPad, "Choose"}, {Glyph::Cross, "Play"}, {Glyph::Triangle, "Signal"}, {Glyph::Square, "On / Off"}},
                      {{Glyph::L1, "Volume"}, {Glyph::Circle, "Back"}}, "");
@@ -1419,75 +1437,6 @@ void App::draw_controllers(double time)
 }
 
 /* ---- Wii Remote Setup with real Wii Remotes ------------------------------------------------ */
-namespace
-{
-const Color kRemoteBody = rgba(0xF2F4F8), kRemoteEdge = rgba(0xC9D3FF), kRemoteKey = rgba(0x3A3F4A);
-
-void round_dot(Gfx &g, float cx, float cy, float d, Color fill)
-{
-    g.panel(cx - d * 0.5f, cy - d * 0.5f, d, d, fill, 1, d * 0.5f);
-}
-
-/* A Wii Remote, drawn: upright (pointer up) or sideways (D-pad on the left). */
-void draw_wii_remote(Gfx &g, float cx, float cy, bool sideways)
-{
-    const float len = 360, wid = 86;
-    /* along: from the top (upright) or from the left (sideways) */
-    auto at = [&](float along, float across) {
-        return sideways ? std::pair<float, float>{cx - len * 0.5f + along, cy + across}
-                        : std::pair<float, float>{cx + across, cy - len * 0.5f + along};
-    };
-    if (sideways)
-        g.panel(cx - len * 0.5f, cy - wid * 0.5f, len, wid, kRemoteBody, 0.9f, 32, kRemoteEdge, 2.0f);
-    else
-        g.panel(cx - wid * 0.5f, cy - len * 0.5f, wid, len, kRemoteBody, 0.9f, 32, kRemoteEdge, 2.0f);
-    /* D-pad: one whole cross */
-    {
-        const auto [x, y] = at(70, 0);
-        const float l = 52, a = 17;
-        g.panel(x - l * 0.5f, y - a * 0.5f, l, a, kRemoteKey, 1, 4);
-        g.panel(x - a * 0.5f, y - l * 0.5f, a, l, kRemoteKey, 1, 4);
-    }
-    {
-        const auto [x, y] = at(140, 0);
-        round_dot(g, x, y, 42, kRemoteKey);
-        g.text_mid(Font::Bold, 22, x, y, kRemoteBody, Align::Center, "A");
-    }
-    for (int k = -1; k <= 1; ++k)
-    {
-        const auto [x, y] = sideways ? at(205 + k * 0.0f, k * 24.0f) : at(205, k * 24.0f);
-        round_dot(g, x, y, k == 0 ? 20 : 16, k == 0 ? rgba(0x5CA8FF) : kRemoteKey);
-    }
-    for (int k = 0; k < 2; ++k)
-    {
-        const auto [x, y] = at(270 + k * 38.0f, 0);
-        round_dot(g, x, y, 28, kRemoteKey);
-        g.text_mid(Font::Bold, 16, x, y, kRemoteBody, Align::Center, k == 0 ? "1" : "2");
-    }
-    for (int k = 0; k < 4; ++k)
-    {
-        const auto [x, y] = at(len - 14, (k - 1.5f) * 13.0f);
-        round_dot(g, x, y, 6, k == 0 ? rgba(0x5CD3FF) : rgba(0xB8C4E8));
-    }
-}
-
-/* A Nunchuk beside it: its stick, C and Z, and the cable to the Remote's foot. */
-void draw_nunchuk(Gfx &g, float cx, float cy, float remote_cx, float remote_bottom)
-{
-    const float w = 92, h = 180;
-    const Color cable = rgba(0xDDE3F2);
-    const float down = remote_bottom + 40;
-    g.panel(remote_cx - 2, remote_bottom, 4, down - remote_bottom, cable, 1, 2);
-    g.panel(std::min(remote_cx, cx) - 2, down - 2, std::abs(cx - remote_cx) + 4, 4, cable, 1, 2);
-    g.panel(cx - 2, cy + h * 0.5f, 4, down - (cy + h * 0.5f), cable, 1, 2);
-    g.panel(cx - w * 0.5f, cy - h * 0.5f, w, h, kRemoteBody, 0.9f, 44, kRemoteEdge, 2.0f);
-    round_dot(g, cx, cy - h * 0.5f + 52, 50, rgba(0xD5DAE6));
-    round_dot(g, cx, cy - h * 0.5f + 52, 30, kRemoteKey);
-    g.text_mid(Font::Bold, 18, cx + 30, cy - h * 0.5f + 104, kRemoteKey, Align::Center, "C");
-    g.text_mid(Font::Bold, 18, cx + 30, cy - h * 0.5f + 132, kRemoteKey, Align::Center, "Z");
-}
-} // namespace
-
 namespace
 {
 /* 5.1: the DolphinBar, drawn small: a black bar with its four mode lights, the
@@ -1529,6 +1478,26 @@ Step bar_step(const db::Status &s)
     return {tr("Not found yet"), kOff, false};
 }
 } // namespace
+
+/* Where the Wii Remotes stand, in a line, for the hub. */
+std::string App::real_remote_state(bool &good) const
+{
+    const db::Status st = db::status();
+    const Step one = bar_step(st);
+    good = false;
+    if (st.bar == db::BarState::HeldByGame)
+    {
+        good = true;
+        return tr("In the game");
+    }
+    if (st.bar == db::BarState::NotConnected)
+        return tr("Plug In the DolphinBar");
+    if (!one.done)
+        return one.status;
+    const int n = connected_remotes(st);
+    good = n > 0;
+    return n ? trf("{n} of 4 connected", {{"n", std::to_string(n)}}) : tr("No Remote connected yet");
+}
 
 void App::draw_real_remote_setup(double time)
 {

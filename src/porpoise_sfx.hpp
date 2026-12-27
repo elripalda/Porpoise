@@ -22,4 +22,14 @@ enum Set
  * (GameRow, MenuScroll, MovingTab, DetailsFlip, LaunchGame), each 48 kHz
  * interleaved stereo. Own gives none (the caller has them). */
 void make(Set set, std::vector<std::int16_t> out[5]);
+
+/* 5.5: RetroAchievements' own sounds, made the same way. */
+enum Cue
+{
+    CueStart,    /* a game's achievements are on */
+    CueUnlock,   /* one unlocked */
+    CueComplete, /* every one unlocked */
+    CueCount,
+};
+std::vector<std::int16_t> cue(Cue which);
 } // namespace porpoise::sfx

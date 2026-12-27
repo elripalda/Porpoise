@@ -951,7 +951,9 @@ std::string Library::cover_path(const Game &g) const
             return p;
     }
     const std::string stem = g.file.substr(0, g.file.rfind('.'));
-    for (const std::string &name : {g.id, stem})
+    /* 5.5 (#53): a cover named after the file first, so a romhack can have its
+     * own beside the game it's made from (they share the disc's ID). */
+    for (const std::string &name : {stem, g.id})
     {
         if (name.empty())
             continue;
@@ -1109,6 +1111,6 @@ void Library::save() const
     }
     for (const std::string &l : kept_lines_)
         std::fprintf(f, "%s\n", l.c_str());
-    finish_atomic(f, paths_.state);
+    finish_atomic_soon(f, paths_.state);
 }
 } // namespace porpoise::ui

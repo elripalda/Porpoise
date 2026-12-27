@@ -215,106 +215,100 @@ void App::draw_code()
         return;
     CodePanel &p = code_;
     Gfx &g = *g_;
+    if (p.naming)
+    {
+        g.set_layer();
+        draw_name_box(tr("Name"), p.name, "", p.kb, tr("Done"), "", tr("My Code"));
+        return;
+    }
     p.anim = settings_ && settings_->reduced_motion ? 1.0f : std::min(1.0f, p.anim + float(ui_dt_) * 6.0f); /* (open in 1/6 s, at 60 or 120 Hz) */
     const float t = ease_out(p.anim);
+    const CardPal c = card_pal();
+    const PopInk ink = pop_ink(c);
+    const Color teal = rgba(0x35D2FF), teal_ink = rgba(0x05293C);
     g.set_layer();
-    g.panel(0, 0, 1920, 1080, rgba(0x02040C, 0.62f * t), 1, 0);
+    in_true_color([&] { pop_veil(c, t); });
     g.set_layer(0, 24.0f * (1.0f - t), t);
-
-    Glass face;
-    face.tint = rgba(0x16348F, 0.92f);
-    face.rim = rgba(0x8BD9FF);
-    face.radius = kR;
-    face.rim_w = 2.4f;
-    face.glow = 14;
-    face.phase = 0.4f;
-
-    /* The code on the left, the pad on the right. */
-    const float y = 60, h = 860, x = 110, w = 1700;
-    glass_block(g, x + w * 0.5f, y + h * 0.5f, w, h, 18, 0, 0, 42, face);
-    const float pad = 56, left_w = 900;
-    float ly = y + 70;
-    g.text_mid(Font::Bold, ts(40), x + pad, ly, kWhite, Align::Left, tr("Add a Code"));
-    ly += 52;
-    g.text_mid(Font::Regular, ts(24), x + pad, ly, kSoft, Align::Left,
-               fit(g, Font::Regular, ts(24),
-                   trf("A Gecko code for {game}: type its digits, and Porpoise spaces them into lines.",
-                       {{"game", game_for_ ? game_for_->title : std::string()}}),
-                   w - pad * 2));
-    ly += 56;
-    /* Its name. */
-    g.text_mid(Font::SemiBold, ts(24), x + pad, ly, kLavender, Align::Left, tr("Name"));
-    ly += 22;
-    g.panel(x + pad, ly, left_w, 60, rgba(0x07102E, 0.85f), 1, kR, p.naming ? kIcy : rgba(0x3D5AB0, 0.8f),
-            p.naming ? 2.2f : 1.4f);
-    if (!p.name.empty())
-        g.text_mid(Font::SemiBold, ts(28), x + pad + 22, ly + 30, kWhite, Align::Left,
-                   fit(g, Font::SemiBold, ts(28), p.name, left_w - 44));
-    else
-        g.text_mid(Font::Regular, ts(26), x + pad + 22, ly + 30, rgba(0x8A96C8), Align::Left, tr("My Code"));
-    ly += 92;
-    /* Its lines, the last ones in view. */
-    g.text_mid(Font::SemiBold, ts(24), x + pad, ly, kLavender, Align::Left,
-               trf("Code ({n} digits)", {{"n", std::to_string(p.digits.size())}}));
-    ly += 22;
-    const float box_h = 470;
-    g.panel(x + pad, ly, left_w, box_h, rgba(0x07102E, 0.85f), 1, kR, rgba(0x3D5AB0, 0.8f), 1.4f);
-    const std::vector<std::string> lines = code_lines(p.digits);
-    const int shown = 11;
-    const int first = std::max(0, int(lines.size()) - shown);
-    float cy = ly + 34;
-    for (int i = first; i < int(lines.size()); ++i)
-    {
-        g.text_mid(Font::SemiBold, ts(30), x + pad + 26, cy, kWhite, Align::Left, lines[std::size_t(i)]);
-        cy += 40;
-    }
-    if (!p.naming && std::fmod(time_, 1.0) < 0.6)
-    {
-        /* Where the next digit goes. */
-        const std::string last = lines.empty() || p.digits.size() % 16 == 0 ? std::string() : lines.back();
-        const float line_y = lines.empty() || p.digits.size() % 16 == 0 ? cy : cy - 40;
-        const float cx = x + pad + 26 + g.measure(Font::SemiBold, ts(30), last);
-        g.panel(cx + 2, line_y - 18, 3, 36, kIcy, 1, 0);
-    }
-    if (!p.message.empty())
-        g.text_mid(Font::SemiBold, ts(24), x + pad, ly + box_h + 30, kDanger, Align::Left,
-                   fit(g, Font::SemiBold, ts(24), p.message, left_w));
-
-    /* The pad. */
-    const float px = x + pad + left_w + 70, py = y + 300;
-    for (int r = 0; r < kHexRows; ++r)
-    {
-        const float ry = py + float(r) * (kHexH + kHexGap);
-        auto key = [&](float kx, float kw, bool on, const std::string &label, float size) {
-            g.panel(kx, ry, kw, kHexH, on ? rgba(0x1F63F0, 0.95f) : rgba(0x07102E, 0.6f), 1, kR,
-                    on ? kIcy : rgba(0x3D5AB0, 0.7f), on ? 2.2f : 1.2f, on ? 8 : 0, on ? 0.25f : 0.0f);
-            g.text_mid(Font::Bold, ts(size), kx + kw * 0.5f, ry + kHexH * 0.5f, kWhite, Align::Center,
-                       fit(g, Font::Bold, ts(size), label, kw - 14));
-        };
-        const bool focus = !p.naming && p.kr == r;
-        if (r == kHexRows - 1)
+    in_true_color([&] {
+        /* The code on the left, the pad on the right. */
+        const float y = 60, h = 860, x = 110, w = 1700, pad = 56;
+        pop_card(c, x, y, w, h);
+        const float keys_w = float(kHexCols) * (kHexW + kHexGap) - kHexGap;
+        const float left_w = w - 2 * pad - 70 - keys_w; /* (the pad ends as far from the right as this starts from the left) */
+        float ly = y + 70;
+        g.text_mid(Font::ExtraBold, ts(40), x + pad, ly, c.title, Align::Left, tr("Add a Code"));
+        ly += 52;
+        g.text_mid(Font::Regular, ts(24), x + pad, ly, c.body, Align::Left,
+                   fit(g, Font::Regular, ts(24),
+                       trf("A Gecko code for {game}: type its digits, and Porpoise spaces them into lines.",
+                           {{"game", game_for_ ? game_for_->title : std::string()}}),
+                       w - pad * 2));
+        ly += 56;
+        /* Its name. */
+        g.text_mid(Font::Bold, ts(24), x + pad, ly, c.title, Align::Left, tr("Name"));
+        ly += 24;
+        pop_tile(c, x + pad, ly, left_w, 60, 20, false);
+        if (!p.name.empty())
+            g.text_mid(Font::SemiBold, ts(28), x + pad + 24, ly + 30, c.title, Align::Left,
+                       fit(g, Font::SemiBold, ts(28), p.name, left_w - 48));
+        else
+            g.text_mid(Font::Regular, ts(26), x + pad + 24, ly + 30, ink.hint, Align::Left, tr("My Code"));
+        ly += 92;
+        /* Its lines, the last ones in view. */
+        g.text_mid(Font::Bold, ts(24), x + pad, ly, c.title, Align::Left,
+                   trf("Code ({n} digits)", {{"n", std::to_string(p.digits.size())}}));
+        ly += 24;
+        const float box_h = 468, box_top = ly;
+        pop_tile(c, x + pad, ly, left_w, box_h, 20, false);
+        const std::vector<std::string> lines = code_lines(p.digits);
+        const int shown = 11;
+        const int first = std::max(0, int(lines.size()) - shown);
+        float cy = ly + 36;
+        for (int i = first; i < int(lines.size()); ++i)
         {
-            const float wide = 2 * kHexW + kHexGap;
-            key(px, wide, focus && p.kc < 2, tr("Delete"), 26);
-            key(px + wide + kHexGap, wide, focus && p.kc >= 2, tr("Save"), 26);
-            continue;
+            g.text_mid(Font::SemiBold, ts(30), x + pad + 26, cy, c.title, Align::Left, lines[std::size_t(i)]);
+            cy += 40;
         }
-        for (int c = 0; c < kHexCols; ++c)
-            key(px + float(c) * (kHexW + kHexGap), kHexW, focus && p.kc == c,
-                std::string(1, kHex[r * kHexCols + c]), 38);
-    }
+        if (std::fmod(time_, 1.0) < 0.6)
+        {
+            /* Where the next digit goes. */
+            const bool fresh = lines.empty() || p.digits.size() % 16 == 0;
+            const float cx = x + pad + 26 + (fresh ? 0.0f : g.measure(Font::SemiBold, ts(30), lines.back()));
+            g.panel(cx + 2, (fresh ? cy : cy - 40) - 18, 3, 36, teal, 1, 1.5f);
+        }
+        if (!p.message.empty())
+            g.text_mid(Font::SemiBold, ts(24), x + pad, ly + box_h + 32, ink.bad, Align::Left,
+                       fit(g, Font::SemiBold, ts(24), p.message, w - 2 * pad));
 
-    if (p.naming)
-        draw_keyboard(p.kb, y + h - keyboard_height_for(p.kb) - 30, face);
+        /* The pad, level with the code. */
+        const float px = x + pad + left_w + 70, py = box_top;
+        for (int r = 0; r < kHexRows; ++r)
+        {
+            const float ry = py + float(r) * (kHexH + kHexGap);
+            auto key = [&](float kx, float kw, bool on, const std::string &label, float size, bool main = false) {
+                g.panel(kx, ry, kw, kHexH, on ? teal : with_alpha(c.tile, c.tile.a * 1.5f), 1, 18, on || main ? teal : c.edge,
+                        main && !on ? 2.2f : 1.2f);
+                g.text_mid(Font::Bold, ts(size), kx + kw * 0.5f, ry + kHexH * 0.5f, on ? teal_ink : c.title, Align::Center,
+                           fit(g, Font::Bold, ts(size), label, kw - 14));
+            };
+            const bool focus = p.kr == r;
+            if (r == kHexRows - 1)
+            {
+                const float wide = 2 * kHexW + kHexGap;
+                key(px, wide, focus && p.kc < 2, tr("Delete"), 26);
+                key(px + wide + kHexGap, wide, focus && p.kc >= 2, tr("Save"), 26, true);
+                continue;
+            }
+            for (int k = 0; k < kHexCols; ++k)
+                key(px + float(k) * (kHexW + kHexGap), kHexW, focus && p.kc == k, std::string(1, kHex[r * kHexCols + k]), 38);
+        }
+    });
     g.set_layer();
     if (dialog_.open)
         return;
     drawing_dialog_ = true;
-    if (p.naming)
-        draw_keyboard_prompts();
-    else
-        draw_prompts({{Glyph::Cross, "Type"}, {Glyph::Square, "Delete"}, {Glyph::Triangle, "Name"}},
-                     {{Glyph::Circle, "Cancel"}, {Glyph::Options, "Save"}}, "");
+    draw_prompts({{Glyph::Cross, "Type"}, {Glyph::Square, "Delete"}, {Glyph::Triangle, "Name"}},
+                 {{Glyph::Circle, "Cancel"}, {Glyph::Options, "Save"}}, "");
     drawing_dialog_ = false;
 }
 } // namespace porpoise::ui

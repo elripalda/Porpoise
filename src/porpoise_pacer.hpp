@@ -45,6 +45,42 @@ bool display_vrr();
 /* Times the TV's vblanks now if they weren't yet (V-Sync on, the display open),
  * then as display_rate_hz. */
 double measure_display();
+/* How often the menus draw a frame: 119.88 when Porpoise outputs 120 Hz (V-Sync on, no VRR), for
+ * quicker, smoother menus; otherwise the display's 60. Call measure_display first, once. */
+double menu_hz();
+
+/* 5.5: whether the menus keep up with 120 Hz. A frame that's late every few doesn't look
+ * like "nearly 120", it looks like a stutter: one step, then two, then one. So when more than one
+ * in sixteen is late for six seconds on end (4K, a heavy look), the menus go to an even 60 and
+ * stay there until Porpoise starts again. */
+class MenuWatch
+{
+public:
+    /* After each menu frame. late: it missed its refresh; busy: pictures are loading (not counted).
+     * True once, when the menus should go to 60. */
+    bool note(bool late, bool busy);
+
+private:
+    int skip_ = 360, frames_ = 0, late_ = 0, bad_ = 0; /* (the first seconds: everything loads) */
+};
+/* The menus at half the TV's 120 Hz from now on: menu_hz's new answer. */
+double halve_menus();
+
+/* 5.5: how far the menus' motion moves a frame: the refreshes that really passed since the last
+ * one, not always one. It counted one a frame before, so whenever a frame came late (a cover
+ * loading, 4K at 120 Hz with a heavy look) everything on screen slowed down with it. A long stop
+ * (a game loading) counts as one, so nothing jumps. */
+class StepClock
+{
+public:
+    double step(double hz); /* seconds */
+    /* The same from a time given (tests). */
+    double step_at(double hz, long long now);
+
+private:
+    long long last_ = 0;
+    double owed_ = 0;
+};
 
 class Pacer
 {

@@ -11,9 +11,7 @@
  * layout is the payload SDK's notify sample (LightningMods). */
 #include "porpoise_notify.hpp"
 
-#include <arpa/inet.h>
 #include <atomic>
-#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -22,16 +20,13 @@
 #include <ctime>
 #include <deque>
 #include <functional>
-#include <fcntl.h>
 #include <mutex>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
 
+#include "porpoise_loader.hpp"
 #include "title_threads.hpp"
 #include "trace.hpp"
 
@@ -72,6 +67,9 @@ struct Toast
     std::string message, sub, icon;
     Sound sound = Sound::Default;
     bool trophy = false;
+    std::function<std::string()> picture;
+    std::string action, link;
+    std::function<void()> shown;
     std::function<void()> fallback; /* run instead of the plain notification when rich fails */
 };
 
@@ -116,6 +114,13 @@ std::string quote(const std::string &s)
     return out + "\"";
 }
 
+/* A picture as the system can open it: it reads the file itself, and sees /user/data, the same folder,
+ * not /data (PS5SX2's finding). Whether Porpoise can see it there too says nothing about the system. */
+std::string system_path(const std::string &icon)
+{
+    return icon.rfind("/data/", 0) == 0 ? "/user" + icon : icon;
+}
+
 std::string payload(const Toast &t)
 {
     timespec ts{};
@@ -138,10 +143,13 @@ std::string payload(const Toast &t)
         j += "\"soundEffect\":" + quote(sound) + ",";
     j += "\"toastOverwriteType\":\"No\",\"isImmediate\":true,\"priority\":100,\"viewData\":{";
     if (!t.icon.empty())
-        j += "\"icon\":{\"type\":\"Url\",\"parameters\":{\"url\":" + quote(t.icon) + "}},";
+        j += "\"icon\":{\"type\":\"Url\",\"parameters\":{\"url\":" + quote(system_path(t.icon)) + "}},";
     j += "\"message\":{\"body\":" + quote(t.message) + "}";
     if (!t.sub.empty())
         j += ",\"subMessage\":{\"body\":" + quote(t.sub) + "}";
+    if (!t.action.empty() && !t.link.empty())
+        j += ",\"actions\":[{\"actionName\":" + quote(t.action) + ",\"actionType\":\"DeepLink\",\"defaultFocus\":true,\"parameters\":{\"actionUrl\":" +
+             quote(t.link) + "}}]";
     j += "}},\"createdDateTime\":" + quote(created) + ",\"localNotificationId\":" + quote(id) + "}";
     return j;
 }
@@ -188,82 +196,15 @@ SendFn own_sender()
 constexpr char kMarker[] = "PORPOISE-NOTIFY-RELAY-JSON-V1";
 constexpr std::size_t kRoom = 16384; /* g_payload's size in tools/notify-relay/notify_relay.c */
 
-std::size_t relay_offset()
-{
-    static const std::size_t offset = [] {
-        const std::size_t len = sizeof kMarker - 1;
-        for (std::size_t i = 0; i + kRoom <= kNotifyRelaySize; ++i)
-        {
-            if (std::memcmp(kNotifyRelay + i, kMarker, len) != 0)
-                continue;
-            std::size_t j = i + len;
-            while (j < i + kRoom && kNotifyRelay[j] == 0)
-                ++j;
-            if (j == i + kRoom)
-                return i;
-        }
-        return std::size_t(-1);
-    }();
-    return offset;
-}
-
-/* The payload with this JSON to the ELF loader; true once it ran. */
+/* The payload with this JSON to the ELF loader; true once it was handed over. The loader closes the
+ * connection when it has ended, which keeps the toasts in order. */
 bool send_relay(const std::string &json)
 {
-    const std::size_t offset = relay_offset();
-    if (offset == std::size_t(-1) || json.size() >= kRoom)
-        return false;
-    std::vector<std::uint8_t> elf(kNotifyRelay, kNotifyRelay + kNotifyRelaySize);
-    std::memcpy(elf.data() + offset, json.data(), json.size());
-    elf[offset + json.size()] = 0;
-    const int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0)
-        return false;
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(9021);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    const int flags = fcntl(fd, F_GETFL, 0);
-    bool ok = flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
-    if (ok && connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof addr) != 0 && errno != EINPROGRESS)
-        ok = false; /* nothing listening: no loader on this console */
-    if (ok)
-    {
-        pollfd p{fd, POLLOUT, 0};
-        int err = 0;
-        socklen_t len = sizeof err;
-        ok = poll(&p, 1, 500) == 1 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0;
-    }
-    if (ok)
-    {
-        fcntl(fd, F_SETFL, flags);
-        for (std::size_t sent = 0; ok && sent < elf.size();)
-        {
-            const ssize_t n = send(fd, elf.data() + sent, elf.size() - sent, 0);
-            ok = n > 0;
-            if (ok)
-                sent += std::size_t(n);
-        }
-    }
-    if (ok)
-    {
-        shutdown(fd, SHUT_WR);
-        /* The loader closes the connection when the payload has ended, which
-         * keeps the toasts in order. */
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        for (;;)
-        {
-            const int left = int(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                     deadline - std::chrono::steady_clock::now())
-                                     .count());
-            pollfd q{fd, POLLIN, 0};
-            char buf[256];
-            if (left <= 0 || poll(&q, 1, left) != 1 || recv(fd, buf, sizeof buf, 0) <= 0)
-                break;
-        }
-    }
-    close(fd);
-    return ok;
+    std::string why;
+    if (porpoise::loader::run_with(kNotifyRelay, kNotifyRelaySize, kMarker, kRoom, json, 5000, why))
+        return true;
+    ps5::debug::mark(("notify: not through the ELF loader: " + why).c_str());
+    return false;
 }
 #endif
 
@@ -332,9 +273,18 @@ void *worker(void *)
             if (when > std::chrono::steady_clock::now())
                 std::this_thread::sleep_until(when);
         }
+        if (t.picture)
+        {
+            t.icon = t.picture();
+            struct stat st;
+            ps5::debug::mark_value(("notify: picture " + (t.icon.empty() ? std::string("none") : t.icon) + ", bytes").c_str(),
+                                   !t.icon.empty() && stat(t.icon.c_str(), &st) == 0 ? (long long)st.st_size : -1);
+        }
         send(t);
         if (t.rich)
             last_rich = std::chrono::steady_clock::now();
+        if (t.shown && g_rich_state == 1)
+            t.shown();
     }
     return nullptr;
 }
@@ -389,6 +339,22 @@ void rich_or(const std::string &message, const std::string &sub, const std::stri
     t.sound = sound;
     t.trophy = trophy;
     t.fallback = std::move(fallback);
+    queue(std::move(t));
+}
+
+void rich_with(const std::string &message, const std::string &sub, Sound sound, bool trophy, Extras extras)
+{
+    Toast t;
+    t.rich = true;
+    t.message = message;
+    t.sub = sub;
+    t.sound = sound;
+    t.trophy = trophy;
+    t.picture = std::move(extras.picture);
+    t.action = std::move(extras.action);
+    t.link = std::move(extras.link);
+    t.shown = std::move(extras.shown);
+    t.fallback = std::move(extras.fallback);
     queue(std::move(t));
 }
 

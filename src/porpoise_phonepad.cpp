@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -129,6 +130,76 @@ bool parse_buttons(const std::string &m, std::uint32_t &mask)
     mask = v & 0xfffu; /* (A .. shake) */
     return true;
 }
+
+std::string form_field(const std::string &body, const char *name)
+{
+    const std::string key = std::string(name) + "=";
+    std::size_t at = 0;
+    while (at < body.size() && body.compare(at, key.size(), key) != 0)
+    {
+        at = body.find('&', at);
+        if (at == std::string::npos)
+            return {};
+        ++at;
+    }
+    if (at >= body.size())
+        return {};
+    std::string out;
+    const auto hex = [](char c) {
+        return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+    };
+    for (std::size_t i = at + key.size(); i < body.size() && body[i] != '&'; ++i)
+    {
+        if (body[i] == '%' && i + 2 < body.size() && hex(body[i + 1]) >= 0 && hex(body[i + 2]) >= 0)
+        {
+            const char c = char(hex(body[i + 1]) * 16 + hex(body[i + 2]));
+            if (static_cast<unsigned char>(c) >= 32 && c != 127) /* (no control characters) */
+                out += c;
+            i += 2;
+        }
+        else
+            out += body[i] == '+' ? ' ' : body[i];
+    }
+    return out;
+}
+
+int page_player(const std::string &req)
+{
+    if (req.size() > 6 && req.compare(0, 5, "GET /") == 0 && req[5] >= '1' && req[5] < '1' + kPhones &&
+        (req[6] == ' ' || req[6] == '?'))
+        return req[5] - '1';
+    return -1;
+}
+
+void parse_join(const std::string &req, int &player, std::string &id)
+{
+    player = -1;
+    id.clear();
+    const std::string line = req.substr(0, req.find_first_of("\r\n"));
+    const std::size_t p = line.find("?p=");
+    if (p != std::string::npos && p + 3 < line.size() && line[p + 3] >= '1' && line[p + 3] < '1' + kPhones)
+        player = line[p + 3] - '1';
+    const std::size_t i = line.find("&id=");
+    if (i == std::string::npos || line.size() < i + 4 + 16)
+        return;
+    const std::string v = line.substr(i + 4, 16);
+    if (v.find_first_not_of("0123456789abcdef") == std::string::npos)
+        id = v;
+}
+
+std::string url(int player)
+{
+    const std::string base = url();
+    return base.empty() || player < 0 || player >= kPhones ? base : base + "/" + std::to_string(player + 1);
+}
+
+int next_free()
+{
+    for (int k = 0; k < kPhones; ++k)
+        if (!player_connected(k))
+            return k;
+    return -1;
+}
 } // namespace porpoise::phonepad
 
 #if defined(PORPOISE_DESKTOP)
@@ -151,6 +222,18 @@ void set_smoothing(int) {}
 int smoothing() { return 2; }
 bool motion(int, float *, float *) { return false; }
 void set_hold(int, int) {}
+#ifdef PORPOISE_UI_PREVIEW
+bool g_preview_signin_seen = false;
+bool signin_seen() { return g_preview_signin_seen; }
+std::string signin_url() { return "https://192.168.1.20:8866/signin"; }
+#else
+bool signin_seen() { return false; }
+std::string signin_url() { return {}; }
+#endif
+void open_signin(const SignInText &) {}
+void close_signin() {}
+bool take_signin(std::string &, std::string &) { return false; }
+void signin_state(int, const std::string &) {}
 } // namespace porpoise::phonepad
 #else
 
@@ -215,6 +298,25 @@ Phone g_phone[kPhones];
 std::atomic<int> g_smoothing{2};
 std::atomic<int> g_hold[kPhones];
 std::mutex g_lock; /* (x, y, down, up_ms) */
+
+/* 5.5: signing in on the phone. */
+struct SignIn
+{
+    std::mutex m;
+    bool open = false, sent = false;
+    int state = 0;
+    std::string message, user, password;
+    SignInText text;
+    std::uint64_t seen_ms = 0;
+};
+SignIn g_sign;
+
+void wipe(std::string &s)
+{
+    if (!s.empty())
+        mbedtls_platform_zeroize(&s[0], s.size());
+    s.clear();
+}
 
 std::uint64_t now_ms()
 {
@@ -393,6 +495,8 @@ pointer-events:none;box-shadow:0 10px 30px var(--cshadow)}
 <div class="sheet" id="opts"><div class="card">
  <h2 data-t="settings">Settings</h2>
  <div class="row one"><button class="main" id="cal" data-t="setup">Set Up Pointing</button></div>
+ <h3 id="playersT">Player</h3>
+ <div class="row" id="players"><button>1</button><button>2</button><button>3</button><button>4</button></div>
  <h3 data-t="sens">Sensitivity</h3>
  <div class="line"><input type="range" id="sens" min="50" max="200" step="5" value="100"><span id="sensV">100%</span></div>
  <h3 data-t="smooth">Smoothing</h3>
@@ -448,12 +552,15 @@ mask=0;sendMask();if(want&&/ 1$/.test(want))aim(.5,.5,false)});
 function hap(){try{if(navigator.vibrate)navigator.vibrate(10);else $('hap').click()}catch(e){}}
 function say(t){note.textContent=t;note.style.opacity=1;clearTimeout(noteT);noteT=setTimeout(function(){note.style.opacity=0},2800)}
 function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}}
-/* the link */
+/* the link: the player this page's code was for (/2), and who this phone is, so it comes back as the same player */
+var ask=/^\/[1-4]$/.test(location.pathname)?+location.pathname.charAt(1):0,id=store('porpoise-id');
+if(!/^[0-9a-f]{16}$/.test(id||'')){id='';for(var q=0;q<16;q++)id+=Math.floor(Math.random()*16).toString(16);store('porpoise-id',id)}
+function who(){var b=document.querySelectorAll('#players button');for(var i=0;i<4;i++)b[i].className=i===player?'main':''}
 function lights(){var l=document.querySelectorAll('#leds i');for(var i=0;i<4;i++)l[i].className=i===player?'on':''}
-function open(){ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws');
+function open(){ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws?p='+ask+'&id='+id);
 ws.onopen=function(){$('link').className='on';last='';sentMask=-1;sendMask();awake()};
 ws.onmessage=function(m){var d=String(m.data);if(d.charAt(0)==='i'){player=parseInt(d.slice(2),10);
-$('who').textContent=T('player',{n:player+1});lights()}
+$('who').textContent=T('player',{n:player+1});ask=player+1;try{history.replaceState(null,'','/'+ask)}catch(e){}lights();who();say(T('player',{n:player+1}))}
 else if(d.charAt(0)==='o'){var was=hold;hold=parseInt(d.slice(2),10)||0;
 /* a game that holds the Remote sideways turns it; one that doesn't turns it back */
 if(hold===2&&was!==2){userSide=true;size()}else if(hold===1&&game===2){userSide=false;size()}if(hold)game=hold}else if(d==='full'){full=true;say(T('full'))}
@@ -559,6 +666,8 @@ $('cal').onclick=$('guideCal').onclick=function(){$('guide').classList.remove('s
 wantMotion(function(){calibrating=true;step=0;cap=[];$('calib').classList.add('show');calShow()})};
 $('calCancel').onclick=calEnd;$('calNext').onclick=calStep;
 /* ---- the rest ---- */
+$('playersT').textContent=T('player',{n:''}).trim();
+Array.prototype.forEach.call(document.querySelectorAll('#players button'),function(b,i){b.onclick=function(){if(ready()&&i!==player)ws.send('g '+(i+1))}});
 $('help').onclick=function(){$('guide').classList.add('show')};$('guideClose').onclick=function(){$('guide').classList.remove('show')};
 $('trustLink').onclick=function(e){e.preventDefault();$('guide').classList.remove('show');$('trust').classList.add('show')};
 $('trustClose').onclick=function(){$('trust').classList.remove('show')};
@@ -1066,8 +1175,129 @@ bool advance(Waiting &w, bool &ready)
             return true; /* the rest is still to come */
         w.req.append(buf, std::size_t(n));
     }
+    /* 5.5: the sign-in's form comes with a body: all of it, and not much of one. */
+    if (w.req.compare(0, 13, "POST /signin ") == 0)
+    {
+        const std::size_t head = w.req.find("\r\n\r\n");
+        const int length = std::atoi(header(w.req, "Content-Length").c_str());
+        if (head == std::string::npos || length < 0 || length > 4096)
+            return false;
+        while (w.req.size() < head + 4 + std::size_t(length))
+        {
+            const int n = conn_read(w.c, buf, sizeof buf, 0);
+            if (n < 0)
+                return false;
+            if (n == 0)
+                return true;
+            w.req.append(buf, std::size_t(n));
+        }
+        mbedtls_platform_zeroize(buf, sizeof buf);
+    }
     ready = true;
     return true;
+}
+
+/* The page: a form, and what became of it. Its words are the console's language's. */
+const char kSignPage[] = R"PAGE(<!DOCTYPE html>
+<html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0d13"><title>Porpoise</title><style>
+*{box-sizing:border-box;margin:0}html,body{min-height:100%;background:#0b0d13;color:#fff;font:400 17px/1.5 -apple-system,system-ui,sans-serif}
+main{max-width:460px;margin:0 auto;padding:calc(env(safe-area-inset-top) + 48px) 24px calc(env(safe-area-inset-bottom) + 32px)}
+a{display:block;margin-top:18px;color:#35d2ff;font-weight:700}.b{font-weight:800;font-size:22px;color:#35d2ff;margin-bottom:36px}h1{font-size:28px;line-height:1.2;font-weight:800}
+p{color:#c6cbd6;margin-top:12px}label{display:block;font-weight:600;font-size:15px;margin:22px 0 8px}
+input{width:100%;height:54px;padding:0 16px;border-radius:14px;border:1px solid #6b707c;background:#1b1e26;color:#fff;font:600 17px -apple-system,system-ui,sans-serif}
+input:focus{outline:0;border:2px solid #35d2ff}button{width:100%;height:56px;margin-top:28px;border:0;border-radius:28px;background:#35d2ff;color:#05293c;font:800 18px -apple-system,system-ui,sans-serif}
+button:disabled{opacity:.55}#e{color:#ff8d8d;font-weight:600;min-height:0}small{display:block;margin-top:20px;font-size:14px;color:#b4bac6}
+#d{display:none;text-align:center;padding-top:14vh}svg{display:block;margin:0 auto 28px}</style></head><body><main>
+<div class="b">Porpoise</div><form id="f"><h1>{title}</h1><p>{lead}</p>
+<!--u--><label for="u">{user}</label><input id="u" name="user" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64" required><!--/u--><!--l--><a href="{link_to}" target="_blank" rel="noreferrer">{link}</a><!--/l-->
+<label for="p">{password}</label><input id="p" name="password" type="password" autocomplete="current-password" maxlength="256" required>
+<button id="b">{button}</button><p id="e" role="alert"></p><small>{keep}</small></form>
+<div id="d"><svg width="96" height="96" viewBox="0 0 96 96" aria-hidden="true"><circle cx="48" cy="48" r="48" fill="#35d2ff"/><path d="M29 49l13 13 26-28" fill="none" stroke="#05293c" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<h1>{done}</h1><p>{done_lead}</p></div></main><script>
+(function(){var $=function(i){return document.getElementById(i)},go=$('b').textContent,busy=false,over=false,miss=0;
+function rest(t){busy=false;$('b').disabled=false;$('b').textContent=go;$('e').textContent=t||''}
+function look(){if(over)return;fetch('/signin/state',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){miss=0;
+if(j.s===2){over=true;$('p').value='';$('f').style.display='none';$('d').style.display='block';return}
+if(j.s===3&&busy)rest(j.m);if(j.s===4){rest($('f').dataset.closed);$('b').disabled=true}else if(!busy&&$('b').disabled)rest('')
+}).catch(function(){if(++miss===4&&!over)rest($('f').dataset.lost)}).then(function(){setTimeout(look,1000)})}
+$('f').addEventListener('submit',function(e){e.preventDefault();if(busy)return;busy=true;$('b').disabled=true;$('b').textContent=$('f').dataset.busy;$('e').textContent='';
+fetch('/signin',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+body:'user='+encodeURIComponent($('u')?$('u').value.trim():'key')+'&password='+encodeURIComponent($('p').value)}).then(function(r){if(!r.ok)rest($('f').dataset.closed)}).catch(function(){rest($('f').dataset.lost)})});
+look()})();
+</script></body></html>
+)PAGE";
+
+std::string html(const std::string &s)
+{
+    std::string out;
+    for (const char c : s)
+        switch (c)
+        {
+        case '&': out += "&amp;"; break;
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        case '"': out += "&quot;"; break;
+        default: out += c;
+        }
+    return out;
+}
+
+/* A string for JSON (control characters left out). */
+std::string json(const std::string &s)
+{
+    std::string out = "\"";
+    for (const char c : s)
+    {
+        if (c == '"' || c == '\\')
+            out += '\\';
+        if (static_cast<unsigned char>(c) >= 32)
+            out += c;
+    }
+    return out + "\"";
+}
+
+std::string signin_page()
+{
+    SignInText t;
+    {
+        std::lock_guard<std::mutex> hold(g_sign.m);
+        t = g_sign.text;
+    }
+    std::string page = kSignPage;
+    auto cut = [&page](const char *from, const char *to) {
+        const std::size_t a = page.find(from), b = page.find(to);
+        if (a != std::string::npos && b != std::string::npos)
+            page.erase(a, b + std::strlen(to) - a);
+    };
+    if (t.user.empty())
+    {
+        cut("<!--u-->", "<!--/u-->");
+        const char *const secret = "type=\"password\" autocomplete=\"current-password\"";
+        page.replace(page.find(secret), std::strlen(secret), "type=\"text\" autocomplete=\"off\" autocapitalize=\"none\" autocorrect=\"off\" spellcheck=\"false\"");
+    }
+    if (t.link.empty())
+        cut("<!--l-->", "<!--/l-->");
+    auto put = [&page](const char *name, const std::string &value) {
+        for (std::size_t at; (at = page.find(name)) != std::string::npos;)
+            page.replace(at, std::strlen(name), html(value));
+    };
+    page.replace(page.find("<form id=\"f\">"), 13, "<form id=\"f\" data-busy=\"{busy}\" data-closed=\"{closed}\" data-lost=\"{lost}\">");
+    put("{lang}", t.lang);
+    put("{title}", t.title);
+    put("{lead}", t.lead);
+    put("{user}", t.user);
+    put("{password}", t.password);
+    put("{link}", t.link);
+    put("{link_to}", t.link_to);
+    put("{button}", t.button);
+    put("{keep}", t.keep);
+    put("{busy}", t.busy);
+    put("{closed}", t.closed);
+    put("{lost}", t.lost);
+    put("{done}", t.done);
+    put("{done_lead}", t.done_lead);
+    return page;
 }
 
 void reply(Conn &c, const char *status, const char *type, const void *body, std::size_t n, const char *extra = "")
@@ -1126,11 +1356,74 @@ bool serve(Conn &c, const std::string &req)
             }
             host = own.substr(7);
         }
-        const std::string loc = "Location: https://" + host + "/\r\n";
+        const int player = page_player(req);
+        const std::string loc = "Location: https://" + host + "/" +
+                                (req.compare(0, 12, "GET /signin ") == 0 ? std::string("signin")
+                                 : player >= 0                         ? std::to_string(player + 1)
+                                                                       : std::string()) +
+                                "\r\n";
         reply(c, "302 Found", "text/plain", nullptr, 0, loc.c_str());
         return false;
     }
-    const bool root = req.compare(0, 6, "GET / ") == 0 || req.compare(0, 6, "GET /?") == 0;
+    /* 5.5: signing in on the phone: only here, past the plain page, so never in the clear. */
+    if (c.ssl && (req.compare(0, 11, "GET /signin") == 0 || req.compare(0, 13, "POST /signin ") == 0))
+    {
+        bool open;
+        {
+            std::lock_guard<std::mutex> hold(g_sign.m);
+            open = g_sign.open;
+            if (open)
+                g_sign.seen_ms = now_ms();
+        }
+        if (req.compare(0, 18, "GET /signin/state ") == 0)
+        {
+            std::string body;
+            {
+                std::lock_guard<std::mutex> hold(g_sign.m);
+                /* (signed in still says so once the TV has moved on) */
+                const int state = g_sign.state == 2 ? 2 : open ? g_sign.state : 4;
+                body = "{\"s\":" + std::to_string(state) + ",\"m\":" + json(g_sign.message) + "}";
+            }
+            reply(c, "200 OK", "application/json", body.data(), body.size());
+        }
+        else if (req.compare(0, 12, "GET /signin ") == 0)
+        {
+            const std::string page = signin_page();
+            reply(c, "200 OK", "text/html; charset=utf-8", page.data(), page.size(),
+                  "Referrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n");
+        }
+        else if (req.compare(0, 13, "POST /signin ") == 0)
+        {
+            /* (from this page alone, as the WebSocket above) */
+            const std::string at = header(req, "Host");
+            bool ok = open && !at.empty() && at.find_first_not_of("0123456789.:") == std::string::npos &&
+                      header(req, "Origin") == "https://" + at;
+            if (ok)
+            {
+                std::string body = req.substr(req.find("\r\n\r\n") + 4);
+                std::string user = form_field(body, "user"), password = form_field(body, "password");
+                wipe(body);
+                std::lock_guard<std::mutex> hold(g_sign.m);
+                ok = g_sign.state != 1 && !g_sign.sent && !user.empty() && user.size() <= 64 && !password.empty() &&
+                     password.size() <= 256;
+                if (ok)
+                {
+                    g_sign.user = user;
+                    g_sign.password = password;
+                    g_sign.sent = true;
+                    g_sign.state = 1;
+                    g_sign.message.clear();
+                }
+                wipe(password);
+            }
+            reply(c, ok ? "204 No Content" : "409 Conflict", "text/plain", nullptr, 0);
+        }
+        else
+            reply(c, "404 Not Found", "text/plain", nullptr, 0);
+        return false;
+    }
+    const bool root = req.compare(0, 6, "GET / ") == 0 || req.compare(0, 6, "GET /?") == 0 ||
+                      page_player(req) >= 0;
     if (root)
         reply(c, "200 OK", "text/html; charset=utf-8", kPage, sizeof kPage - 1);
     else
@@ -1144,6 +1437,8 @@ struct Client
     Conn c;
     std::string in;
     int player = -1;
+    int move_to = -1; /* 5.5: the player it asked to be ("g n") */
+    std::string id;   /* the phone's own, so it comes back as the player it was */
     int hold_sent = -1; /* what it was last told of its player's game ("o n") */
     std::uint64_t heard_ms = 0, ping_ms = 0; /* anything from it; the last ping to it */
 };
@@ -1169,6 +1464,15 @@ void set_point(int player, float x, float y, bool down)
         ph.count = ph.gap = 0;
         ph.window_ms = t;
     }
+}
+
+/* Nothing of a phone left for the next one to be this player. */
+void let_go(int player)
+{
+    g_phone[player].buttons = 0;
+    set_point(player, 0, 0, false);
+    std::lock_guard<std::mutex> g(g_lock);
+    g_phone[player].up_ms = g_phone[player].motion_ms = 0;
 }
 
 bool read_frames(Client &cl)
@@ -1233,6 +1537,11 @@ bool read_frames(Client &cl)
                 set_buttons(cl.player, m);
             else if (std::sscanf(msg.c_str(), "s %d", &hz) == 1)
                 g_phone[cl.player].sensor_hz = std::clamp(hz, 0, 1000);
+            else if (std::sscanf(msg.c_str(), "g %d", &hz) == 1)
+            {
+                if (hz >= 1 && hz <= kPhones)
+                    cl.move_to = hz - 1;
+            }
             else if (std::sscanf(msg.c_str(), "f %d", &hz) == 1)
                 set_smoothing(hz); /* its Settings: every phone hears of it below */
             else if (int v[6]; std::sscanf(msg.c_str(), "m %d %d %d %d %d %d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6)
@@ -1289,13 +1598,7 @@ void *thread_main(void *)
         if (cl.player >= 0)
         {
             g_phone[cl.player].here = false;
-            g_phone[cl.player].buttons = 0;
-            set_point(cl.player, 0, 0, false);
-            {
-                /* (nothing of it left for the next phone to be this player) */
-                std::lock_guard<std::mutex> g(g_lock);
-                g_phone[cl.player].up_ms = g_phone[cl.player].motion_ms = 0;
-            }
+            let_go(cl.player);
             porpoise::debuglog::app("phone: player %d's phone left", cl.player + 1);
         }
         conn_close(cl.c);
@@ -1371,6 +1674,33 @@ void *thread_main(void *)
             if ((p[1 + i].revents & (POLLIN | POLLHUP | POLLERR)) || conn_pending(clients[i].c))
                 if (!read_frames(clients[i]))
                     drop(i);
+        /* 5.5: a phone that asked to be another player: that player's phone, if
+         * there is one, takes its place. */
+        for (std::size_t i = 0; i < clients.size(); ++i)
+        {
+            const int from = clients[i].player, to = std::exchange(clients[i].move_to, -1);
+            if (to < 0 || to == from || from < 0)
+                continue;
+            Client *other = nullptr;
+            for (Client &cl : clients)
+                if (cl.player == to)
+                    other = &cl;
+            let_go(from);
+            let_go(to);
+            clients[i].player = to;
+            clients[i].hold_sent = -1;
+            g_phone[to].here = true;
+            g_phone[from].here = other != nullptr;
+            ws_text(clients[i].c, "i " + std::to_string(to));
+            if (other)
+            {
+                other->player = from;
+                other->hold_sent = -1;
+                ws_text(other->c, "i " + std::to_string(from));
+            }
+            porpoise::debuglog::app("phone: player %d's phone is player %d's now%s", from + 1, to + 1,
+                                    other ? " (and the other way round)" : "");
+        }
         /* the connections on their way in: each as far as it has come */
         for (std::size_t i = nw; i-- > 0;)
         {
@@ -1382,11 +1712,28 @@ void *thread_main(void *)
                 continue;
             Client cl;
             cl.c = w.c;
-            const std::string req = std::move(w.req);
+            std::string req = std::move(w.req);
             waiting.erase(waiting.begin() + long(i));
-            if (keep && serve(cl.c, req))
+            const bool socket = keep && serve(cl.c, req);
+            if (req.compare(0, 5, "POST ") == 0)
+                wipe(req); /* (it held a password) */
+            if (socket)
             {
-                /* the next free player */
+                int wanted = -1;
+                parse_join(req, wanted, cl.id);
+                /* the same phone again (its page reloaded, its Wi-Fi back): its old
+                 * link goes, and it is the player it was */
+                if (!cl.id.empty())
+                    for (std::size_t k = clients.size(); k-- > 0;)
+                        if (clients[k].id == cl.id)
+                        {
+                            if (wanted < 0)
+                                wanted = clients[k].player;
+                            drop(k);
+                        }
+                /* the player its code was for, else the next free one */
+                if (wanted >= 0 && !g_phone[wanted].here)
+                    cl.player = wanted;
                 for (int k = 0; k < kPhones && cl.player < 0; ++k)
                     if (!g_phone[k].here)
                         cl.player = k;
@@ -1556,6 +1903,64 @@ bool pointer(int player, float &x, float &y)
     x = ph.x;
     y = ph.y;
     return true;
+}
+
+/* ---- signing in ---------------------------------------------------------------------------- */
+
+void open_signin(const SignInText &text)
+{
+    {
+        std::lock_guard<std::mutex> hold(g_sign.m);
+        g_sign.text = text;
+        g_sign.open = true;
+        g_sign.sent = false;
+        g_sign.state = 0;
+        g_sign.message.clear();
+        g_sign.seen_ms = 0;
+    }
+    set_enabled(true);
+}
+
+void close_signin()
+{
+    std::lock_guard<std::mutex> hold(g_sign.m);
+    g_sign.open = g_sign.sent = false;
+    wipe(g_sign.password);
+    g_sign.user.clear();
+    g_sign.seen_ms = 0;
+    if (g_sign.state != 2)
+        g_sign.state = 0;
+}
+
+std::string signin_url()
+{
+    const std::string own = g_secure.load() ? url() : std::string();
+    return own.size() > 7 ? "https://" + own.substr(7) + "/signin" : std::string();
+}
+
+bool signin_seen()
+{
+    std::lock_guard<std::mutex> hold(g_sign.m);
+    return g_sign.open && g_sign.seen_ms && now_ms() - g_sign.seen_ms < 5000;
+}
+
+bool take_signin(std::string &user, std::string &password)
+{
+    std::lock_guard<std::mutex> hold(g_sign.m);
+    if (!g_sign.sent)
+        return false;
+    g_sign.sent = false;
+    user = g_sign.user;
+    password = g_sign.password;
+    wipe(g_sign.password);
+    return true;
+}
+
+void signin_state(int state, const std::string &message)
+{
+    std::lock_guard<std::mutex> hold(g_sign.m);
+    g_sign.state = state;
+    g_sign.message = message;
 }
 } // namespace porpoise::phonepad
 #endif

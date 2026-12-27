@@ -25,6 +25,9 @@ public:
     /* False when the console is offline or the network can't be set up. */
     bool init();
     void term();
+    /* 5.5: between one request and the next of a long run (the covers): when someone else waits for the
+     * connection (a page the player is looking at), it goes to them first. False when it didn't come back. */
+    bool yield();
     /* The HTTP status (200 fills out), or -1 when the request failed. progress
      * is told the bytes read so far and may return false to stop; limit caps
      * the answer's size. */

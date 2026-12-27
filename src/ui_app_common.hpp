@@ -20,9 +20,9 @@
 
 namespace porpoise::ui::look
 {
-constexpr const char *kVersion = "5.1";
+constexpr const char *kVersion = "5.5";
 constexpr int kBuild = 1; /* a release named "... (build N)" with a higher N is newer */
-constexpr int kVersionMajor = 5, kVersionMinor = 1, kVersionPatch = 0;
+constexpr int kVersionMajor = 5, kVersionMinor = 5, kVersionPatch = 0;
 /* 0 for a final release; its betas (1, 2...) come before it, and its alphas
  * before those (-1000 + n: alpha 1 is -999), as porpoise::update reads tags. */
 constexpr int kVersionBeta = 0;
@@ -66,6 +66,8 @@ enum RowAction
     kRowCoversNow,    /* Downloads > Get Covers and Info Now: what's missing, at once */
     kRowDiagnostic,   /* About > Diagnostic test: what Porpoise can see and do, saved with the logs */
     kRowForwarder,    /* a game's settings > Home screen: make (or remake) its home screen tile */
+    kRowRemoveTile,   /* the same place, and Games > Home Screen Tiles (folder: which): the tile taken away */
+    kRowArtKey,       /* Downloads > SteamGridDB: the API key */
     kRowTileArt,      /* a game's settings > Home screen: the tile art editor */
     kRowShots,        /* Screenshots: the gallery */
     kRowAddShare,     /* Games > Add a network share: the share panel */
@@ -433,5 +435,33 @@ inline std::vector<std::string> wrap(Gfx &g, Font f, float size, const std::stri
     if (more && !lines.empty())
         lines.back() = fit(g, f, size, lines.back() + " \xE2\x80\xA6", max_w);
     return lines;
+}
+
+/* A setting's help at the largest of these sizes that shows all of it: up to lines[k] lines of
+ * size[k], step[k] apart (cut only past the last). */
+struct HelpFit
+{
+    std::vector<std::string> lines;
+    float size = 0, step = 0;
+};
+struct HelpSize
+{
+    float size, step;
+    std::size_t lines;
+};
+inline HelpFit fit_help(Gfx &g, Font f, const std::string &text, float max_w, std::initializer_list<HelpSize> sizes)
+{
+    HelpFit out;
+    for (const HelpSize &s : sizes)
+    {
+        out.size = s.size;
+        out.step = s.step;
+        out.lines = wrap(g, f, out.size, text, max_w);
+        if (out.lines.size() <= s.lines)
+            return out;
+    }
+    const HelpSize &last = *(sizes.end() - 1);
+    out.lines = wrap(g, f, out.size, text, max_w, last.lines);
+    return out;
 }
 } // namespace porpoise::ui::look

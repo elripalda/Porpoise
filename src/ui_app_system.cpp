@@ -318,8 +318,11 @@ void App::draw_system()
     Gfx &g = *g_;
     p.anim = settings_ && settings_->reduced_motion ? 1.0f : std::min(1.0f, p.anim + float(ui_dt_) * 6.0f); /* (open in 1/6 s, at 60 or 120 Hz) */
     const float t = ease_out(p.anim);
+    const CardPal c = card_pal();
+    const PopInk ink = pop_ink(c);
+    const Color teal = rgba(0x35D2FF), teal_ink = rgba(0x05293C);
     g.set_layer();
-    g.panel(0, 0, 1920, 1080, rgba(0x02040C, 0.62f * t), 1, 0);
+    in_true_color([&] { pop_veil(c, t); });
     g.set_layer(0, 24.0f * (1.0f - t), t);
 
     const float w = 1180, x = 960 - w * 0.5f, pad = 56, text_w = w - pad * 2;
@@ -345,45 +348,36 @@ void App::draw_system()
     const float h = 124 + float(lines.size()) * 34 + 24 + list_h + 40;
     const float y = std::max(40.0f, 540 - h * 0.5f - 30);
 
-    Glass face;
-    face.tint = rgba(0x16348F, 0.92f);
-    face.rim = rgba(0x8BD9FF);
-    face.radius = kR;
-    face.rim_w = 2.4f;
-    face.glow = 14;
-    face.phase = 0.4f;
-    glass_block(g, 960, y + h * 0.5f, w, h, 18, 0, 0, 42, face);
-
-    float ly = y + 66;
-    g.text_mid(Font::Bold, ts(40), x + pad, ly, kWhite, Align::Left, fit(g, Font::Bold, ts(40), title, text_w));
-    ly += 62;
-    for (const std::string &l : lines)
-    {
-        g.text_mid(Font::Regular, ts(26), x + pad, ly, kSoft, Align::Left, l);
-        ly += 34;
-    }
-    ly += 24;
-    if (n == 0)
-    {
-        g.text_mid(Font::SemiBold, ts(28), x + pad, ly + 30, kLavender, Align::Left,
-                   fit(g, Font::SemiBold, ts(28),
-                       p.mode == 3 ? tr("No channels in your games yet: add WAD files to a games folder.")
-                                   : tr("No games for it in your library."),
-                       text_w));
-    }
-    else
-    {
+    in_true_color([&] {
+        pop_card(c, x, y, w, h);
+        float ly = y + 66;
+        g.text_mid(Font::ExtraBold, ts(40), x + pad, ly, c.title, Align::Left, fit(g, Font::ExtraBold, ts(40), title, text_w));
+        ly += 62;
+        for (const std::string &l : lines)
+        {
+            g.text_mid(Font::Regular, ts(26), x + pad, ly, c.body, Align::Left, l);
+            ly += 34;
+        }
+        ly += 24;
+        if (n == 0)
+        {
+            g.text_mid(Font::SemiBold, ts(28), x + pad, ly + 30, c.title, Align::Left,
+                       fit(g, Font::SemiBold, ts(28),
+                           p.mode == 3 ? tr("No channels in your games yet: add WAD files to a games folder.")
+                                       : tr("No games for it in your library."),
+                           text_w));
+            return;
+        }
         const int top = std::clamp(p.row - visible / 2, 0, std::max(0, n - visible));
         p.scroll = smooth(p.scroll, float(top), ui_dt_, 18.0f);
         for (int i = 0; i < n; ++i)
         {
-            const float ry = ly + (float(i) - p.scroll) * row_h;
+            const float ry = ly + (float(i) - p.scroll) * row_h, mid = ry + (row_h - 8) * 0.5f;
             if (ry < ly - row_h * 0.5f || ry > ly + list_h - row_h * 0.5f)
                 continue;
             const bool sel = i == p.row;
             if (sel)
-                g.panel(x + pad - 14, ry, text_w + 28, row_h - 8, rgba(0x5CD3FF, 0.22f), 1, kR, kIcy, 2.2f, 8,
-                        0.2f);
+                pop_tile(c, x + pad - 22, ry, text_w + 44, row_h - 8, 20, true);
             const Game *game = nullptr;
             if (p.mode != 4 && !p.keys[std::size_t(i)].empty())
                 for (const Game &gm : lib_->games())
@@ -392,7 +386,7 @@ void App::draw_system()
                         game = &gm;
                         break;
                     }
-            std::string name = p.mode == 4 ? region_name(p.keys[std::size_t(i)]) : game ? game->title : tr("No Disc");
+            const std::string name = p.mode == 4 ? region_name(p.keys[std::size_t(i)]) : game ? game->title : tr("No Disc");
             std::string right;
             if (p.mode == 3)
                 right = p.installed[std::size_t(i)] ? tr("In the Wii Menu")
@@ -402,21 +396,22 @@ void App::draw_system()
                 right = game->region;
             float rw = 0;
             if (!right.empty())
-                rw = g.text_mid(Font::SemiBold, ts(24), x + pad + text_w, ry + (row_h - 8) * 0.5f,
-                                p.mode == 3 && p.marked[std::size_t(i)] ? kCyan : kLavender, Align::Right, right);
+                rw = g.text_mid(Font::SemiBold, ts(24), x + pad + text_w, mid,
+                                p.mode == 3 && p.marked[std::size_t(i)] ? ink.accent : ink.hint, Align::Right, right);
             if (p.mode == 3 && !p.installed[std::size_t(i)])
             {
                 /* A box to tick. */
-                const float bx = x + pad, by = ry + (row_h - 8) * 0.5f - 14;
-                g.panel(bx, by, 28, 28, rgba(0x07102E, 0.8f), 1, 7, kIcy, 2.0f);
-                if (p.marked[std::size_t(i)])
-                    g.panel(bx + 6, by + 6, 16, 16, kCyan, 1, 4);
+                const float bx = x + pad, by = mid - 14;
+                const bool ticked = p.marked[std::size_t(i)];
+                g.panel(bx, by, 28, 28, ticked ? teal : with_alpha(c.tile, c.tile.a * 1.5f), 1, 8, ticked ? teal : c.edge, 2.0f);
+                if (ticked)
+                    pop_tick(bx + 14, by + 14, 22, teal_ink);
             }
             const float nx = x + pad + (p.mode == 3 ? 44 : 0);
-            g.text_mid(sel ? Font::Bold : Font::SemiBold, ts(28), nx, ry + (row_h - 8) * 0.5f, kWhite, Align::Left,
+            g.text_mid(sel ? Font::Bold : Font::SemiBold, ts(28), nx, mid, c.title, Align::Left,
                        fit(g, Font::SemiBold, ts(28), name, text_w - rw - (nx - x - pad) - 30));
         }
-    }
+    });
 
     g.set_layer();
     if (dialog_.open)
@@ -500,15 +495,7 @@ void App::draw_sys_update()
 {
     if (!update_job_)
         return;
-    Gfx &g = *g_;
-    g.set_layer();
-    g.panel(0, 0, 1920, 1080, rgba(0x02040C, 0.7f), 1, 0);
-    const float w = 860, h = 220, x = 960 - w * 0.5f, y = 430;
-    g.panel(x, y, w, h, rgba(0x13256F, 0.94f), 0.65f, kR, rgba(0x6FAEFF), 2.0f, 10, 0.25f);
-    g.text_mid(Font::Bold, ts(34), 960, y + 74, kWhite, Align::Center, tr("Wii System Update"));
-    const int dots = int(time_ * 3) % 4;
-    g.text_mid(Font::SemiBold, ts(24), 960, y + 140, kSoft, Align::Center,
-               tr("Asking for your Wii's system software") + std::string(std::size_t(dots), '.'));
+    draw_pop_progress(tr("Wii System Update"), tr("Asking for your Wii's system software"), "", -1, time_);
     drawing_dialog_ = true;
     draw_prompts({}, {{Glyph::Circle, "Cancel"}}, "");
     drawing_dialog_ = false;

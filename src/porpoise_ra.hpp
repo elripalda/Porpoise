@@ -21,6 +21,7 @@ struct Account
     std::string user;    /* as RetroAchievements writes it */
     int points = 0;      /* softcore points, as of the last sign-in */
     std::string message; /* why the last sign-in didn't work, or "" */
+    std::string avatar;  /* 5.5: the account's picture, a file, or "" while there's none */
 };
 
 /* Where the account is kept (Porpoise's folder); reads it. */
@@ -31,6 +32,12 @@ bool begin_login(const std::string &user, const std::string &password);
 /* True once, when a sign-in has finished (either way). */
 bool take_login_done();
 void logout();
+/* The account to ask RetroAchievements with (porpoise_racat). False when signed out. */
+/* How Porpoise names itself to them. */
+const char *user_agent();
+bool signed_in_as(std::string &user, std::string &token);
+/* 5.5: fetches the account's picture when it isn't here yet (its own thread; from the menus only). */
+void want_avatar();
 
 /* The game about to start (its disc ID), for the list kept for the library. */
 void prepare_game(const std::string &disc_id);
@@ -52,8 +59,18 @@ struct GameToast
 {
     std::string caption, title, text, badge_path;
     bool trophy = false; /* an unlock or the game completed: gold */
+    int cue = -1;        /* 5.5: the sound it comes with (play_cue), or none */
 };
 bool take_game_toast(GameToast &out);
+/* 5.5: each frame of a game, with whether the system has the controller just now: true once, when the player has
+ * opened one of the pop-ups with the PS button and is back. title: the achievement it was about, "" for the
+ * game's own. */
+bool popup_opened(bool system_has_pad, std::string &title);
+/* 5.5: Settings > Achievement Sound: the one sound an achievement makes. 0 the console's own (Porpoise's
+ * where it has to draw the pop-up), 1 RetroAchievements', 2 Porpoise's, 3 none. A player's own files take
+ * the place of Porpoise's: /data/porpoise/sounds/achievement-start, -unlock, -complete (.wav or .ogg). */
+void set_sound(int mode);
+void play_cue(int cue);
 /* Before retro_unload_game: up to max_ms for unlocks still being sent. */
 void finish_game(void *core_library, int max_ms);
 /* After it: the game's connection closes. */

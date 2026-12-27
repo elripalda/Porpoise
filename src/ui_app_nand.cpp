@@ -108,22 +108,10 @@ void App::draw_nand_job()
 {
     if (!nand_job_)
         return;
-    Gfx &g = *g_;
-    g.set_layer();
-    g.panel(0, 0, 1920, 1080, rgba(0x02040C, 0.7f), 1, 0);
-    const float w = 860, h = 280, x = 960 - w * 0.5f, y = 400;
-    g.panel(x, y, w, h, rgba(0x13256F, 0.94f), 0.65f, kR, rgba(0x6FAEFF), 2.0f, 10, 0.25f);
-    g.text_mid(Font::Bold, ts(36), 960, y + 64, kWhite, Align::Center, tr("Importing your Wii's system data"));
     const int total = nand_job_->total.load(), done = std::min(nand_job_->done.load(), std::max(1, total));
-    const float f = total > 0 ? float(done) / float(total) : 0.0f;
-    const float bx = x + 70, bw = w - 140, by = y + 130;
-    g.panel(bx, by, bw, 22, rgba(0x07102E, 0.8f), 1, 11, rgba(0x3D5AB0, 0.9f), 1.4f);
-    if (f > 0)
-        g.panel(bx, by, std::max(22.0f, bw * f), 22, rgba(0x5CD3FF, 0.95f), 1, 11);
-    g.text_mid(Font::SemiBold, ts(24), 960, y + 200, kSoft, Align::Center,
-               total > 0 ? trf("{a} of {n} files", {{"a", std::to_string(done)}, {"n", std::to_string(total)}})
-                         : tr("Reading the backup\xE2\x80\xA6"));
-    g.text_mid(Font::Regular, ts(21), 960, y + 240, rgba(0x8A96C8), Align::Center,
-               tr("This takes a minute or two. Keep Porpoise open."));
+    draw_pop_progress(tr("Importing your Wii's system data"),
+                      total > 0 ? trf("{a} of {n} files", {{"a", std::to_string(done)}, {"n", std::to_string(total)}})
+                                : tr("Reading the backup\xE2\x80\xA6"),
+                      tr("This takes a minute or two. Keep Porpoise open."), total > 0 ? float(done) / float(total) : 0.0f, time_);
 }
 } // namespace porpoise::ui

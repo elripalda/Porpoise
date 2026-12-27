@@ -3,6 +3,7 @@
  *
  *   preview <assets dir> <covers dir> <out dir>
  */
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -21,6 +22,9 @@
 #include "porpoise_banner.hpp"
 #include "ui_recommend.hpp"
 #include "ui_setups.hpp"
+#include "porpoise_online.hpp"
+#include "porpoise_racat.hpp"
+#include "porpoise_sgdb.hpp"
 #include "ui_app.hpp"
 #include "ui_widescreen.hpp"
 #include "ui_i18n.hpp"
@@ -39,6 +43,13 @@ using namespace porpoise::ui;
 #define GI(name) auto name = reinterpret_cast<PFN_##name>(vkGetInstanceProcAddr(instance, #name))
 #define GD(name) auto name = reinterpret_cast<PFN_##name>(gdpa(device, #name))
 
+namespace porpoise::phonepad
+{
+extern bool g_preview_signin_seen;
+}
+
+static std::string g_new_out;
+
 int main(int argc, char **argv)
 {
     if (argc < 4)
@@ -48,7 +59,8 @@ int main(int argc, char **argv)
     }
     const std::string assets = argv[1], covers = argv[2], out = argv[3];
     const std::string saves = argc > 4 ? argv[4] : out;
-    const unsigned W = 1920, H = 1080;
+    /* PV_4K=1: at 4K, as the console draws them on a 4K TV. */
+    const unsigned W = getenv("PV_4K") ? 3840 : 1920, H = W * 9 / 16;
 
     VkInstance instance = VK_NULL_HANDLE;
     auto vkCreateInstance = reinterpret_cast<PFN_vkCreateInstance>(vkGetInstanceProcAddr(nullptr, "vkCreateInstance"));
@@ -326,11 +338,31 @@ int main(int argc, char **argv)
         }
     }
 
+    float render_time = 12.0f;
+    std::FILE *film = nullptr; /* PV_FILM: each picture's pixels go here, one after another */
     auto render = [&](const char *name, auto &&draw) {
-        /* PREVIEW_MATCH=text: only the scenes whose name has it are drawn (the rest still run) */
-        if (const char *match = std::getenv("PREVIEW_MATCH"); match && *match && !std::strstr(name, match))
-            return;
-        gfx.begin(0, float(W), float(H), 12.0f, 0.0f, false);
+        /* PREVIEW_MATCH=text (or a|b|c): only the scenes whose name has it are drawn (the rest still run) */
+        if (const char *match = std::getenv("PREVIEW_MATCH"); match && *match)
+        {
+            const std::string all = match;
+            bool wanted = false;
+            for (std::size_t at = 0; at <= all.size() && !wanted;)
+            {
+                const std::size_t end = std::min(all.find('|', at), all.size());
+                wanted = end > at && std::strstr(name, all.substr(at, end - at).c_str());
+                at = end + 1;
+            }
+            if (!wanted)
+                return;
+        }
+        if (!film && !std::getenv("PV_CUTS") && !std::getenv("PV_FLOW") && !std::getenv("UI_AUDIT"))
+        {
+            /* A picture of the page itself, not of the one before it fading out over it. */
+            gfx.begin(0, float(W), float(H), render_time, 0.0f, false);
+            draw();
+            render_time += 1.0f;
+        }
+        gfx.begin(0, float(W), float(H), render_time, 0.0f, false);
         draw();
         vkResetCommandBuffer(cmd, 0);
         VkCommandBufferBeginInfo b{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -354,13 +386,37 @@ int main(int argc, char **argv)
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd;
-        vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
+        /* PV_TIME=1: the processor time the picture takes to draw (the least of five), to compare screens. */
+        if (getenv("PV_TIME"))
+        {
+            double least = 1e9;
+            for (int i = 0; i < 5; ++i)
+            {
+                timespec t0, t1;
+                clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t0);
+                vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
+                vkQueueWaitIdle(queue);
+                clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t1);
+                least = std::min(least, (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
+            }
+            std::printf("time: %-24s %7.1f ms\n", name, least);
+            if (!getenv("PV_TIME_KEEP"))
+                return;
+        }
+        else
+            vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
         vkQueueWaitIdle(queue);
         auto *px = static_cast<unsigned char *>(mapped);
         for (std::size_t i = 0; i < std::size_t(W) * H; ++i)
             px[i * 4 + 3] = 255;
+        if (film)
+        {
+            std::fwrite(px, 4, std::size_t(W) * H, film);
+            return;
+        }
         const std::string path = out + "/" + name + ".png";
-        stbi_write_png(path.c_str(), int(W), int(H), 4, px, int(W * 4));
+        if (std::strcmp(name, "cut") != 0 || getenv("PV_CUTS_KEEP")) /* (only measured) */
+            stbi_write_png(path.c_str(), int(W), int(H), 4, px, int(W * 4));
         std::printf("wrote %s\n", path.c_str());
     };
 
@@ -412,8 +468,8 @@ int main(int argc, char **argv)
         for (int i = 0; i < 90; ++i)
             ui.update(none, 0.016);
     };
-    const std::uint32_t kDown = 1u << 1, kRight = 1u << 3, kCross = 1u << 4, kCircle = 1u << 5,
-                        kSquare = 1u << 6, kTriangle = 1u << 7, kR1 = 1u << 9;
+    const std::uint32_t kDown = 1u << 1, kLeft = 1u << 2, kRight = 1u << 3, kCross = 1u << 4, kCircle = 1u << 5,
+                        kSquare = 1u << 6, kTriangle = 1u << 7, kR1 = 1u << 9, kL2 = 1u << 10;
 
     /* PV_ISLAND=1: the island open, a shortcut picked, in each look. */
     if (getenv("PV_ISLAND"))
@@ -540,6 +596,41 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    /* PV_NEW60=<theme>: 5.5's rows: Side Panels with its preview, a game's Mods. */
+    if (const char *nw = getenv("PV_NEW60"))
+    {
+        settings.ui_theme = atoi(nw);
+        settings.ui_mode = getenv("PV_DIALOG_MODE") ? atoi(getenv("PV_DIALOG_MODE")) : 0;
+        ui.restart_fresh();
+        settle();
+        press(1u << 9, 2);
+        settle();
+        if (settings.ui_theme == int(porpoise::ui::ThemeId::Glass))
+        {
+            ui.preview_phone_setting(settings.ui_theme);
+            settle();
+            press(kCross);
+        }
+        const int picks[] = {5, 12, 23};
+        for (int i = 0; i < 3; ++i)
+        {
+            ui.preview_section("Video and Graphics", 0);
+            ui.preview_key("border", picks[i]);
+            for (int k = 0; k < 6; ++k)
+            {
+                settle();
+                render(("new-panels-" + std::to_string(i)).c_str(), [&] { ui.draw(12.0 + i * 3 + k * 0.2); });
+            }
+        }
+        ui.preview_game_settings(0);
+        settle();
+        ui.preview_section("Mods", 0);
+        ui.preview_key("mods");
+        settle();
+        render("new-mods", [&] { ui.draw(30.0); });
+        return 0;
+    }
+
     /* PV_DIALOG=<theme>: a confirm dialog over Settings, and over the library. */
     if (const char *dl = getenv("PV_DIALOG"))
     {
@@ -562,6 +653,14 @@ int main(int argc, char **argv)
         ui.preview_checks();
         settle();
         render("dialog-checks", [&] { ui.draw(12.0); });
+        press(kCross);
+        settle();
+        ui.preview_phone_connect();
+        settle();
+        render("dialog-phone", [&] { ui.draw(12.0); });
+        press(1u << 3);
+        settle();
+        render("dialog-phone-2", [&] { ui.draw(12.0); });
         press(kCross);
         settle();
         ui.preview_dialog(true);
@@ -1136,6 +1235,654 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    /* PV_NEW=<theme>: the side menu, achievements of games not played yet, the tile maker and SteamGridDB's
+     * art, with made-up answers for both sites (PV_SGDB: the folder with the pictures). PV_NEW_FUZZ=<n>: random
+     * presses over all of it. */
+    if (const char *nt = getenv("PV_NEW"))
+    {
+        settings.ui_theme = atoi(nt);
+        if (const char *m = getenv("PV_UI_MODE"))
+            settings.ui_mode = atoi(m);
+        if (const char *lang = getenv("PV_HUB_LANG"))
+        {
+            settings.ui_language = atoi(lang);
+            porpoise::ui::apply_language(settings.ui_language);
+        }
+        ui.restart_fresh();
+        for (int k = 0; k < 40 || (gfx.theme_fonts_busy() && k < 4000); ++k)
+        {
+            settle();
+            usleep(2000);
+        }
+        settings.reduced_motion = true;
+        std::system(("rm -rf '" + out + "/home-art' '" + out + "/achievements' '" + out + "/steamgriddb.ini'").c_str());
+        static int trouble = 0; /* 1 no answer, 2 busy, 3 empty */
+        static std::atomic<bool> held{false}; /* the answers wait (PV_FILM) */
+        static std::string art_dir_ = getenv("PV_SGDB") ? getenv("PV_SGDB") : "";
+        static std::string badges = covers;
+        struct Web : porpoise::online::Web
+        {
+            bool open() override { return true; }
+            int request(const std::string &url, const std::string *form, const std::string &, std::vector<std::uint8_t> &data, std::size_t) override
+            {
+                const std::string all = url + (form ? " " + *form : "");
+                auto has = [&](const char *what) { return all.find(what) != std::string::npos; };
+                auto say = [&](const std::string &text) {
+                    data.assign(text.begin(), text.end());
+                    return 200;
+                };
+                auto file = [&](const std::string &path) {
+                    std::string text;
+                    if (!porpoise::online::read_file(path, text))
+                        return 404;
+                    return say(text);
+                };
+                while (held)
+                    usleep(2000);
+                if (trouble == 1)
+                    return -1;
+                if (trouble == 2)
+                    return 429;
+                static const char *const names[] = {"Garden Critters", "Comet Racers", "Haunted Manor", "Island Adventure", "Kart Party", "Mech Hunter"};
+                if (has("r=systemgames"))
+                {
+                    std::string j;
+                    for (int i = 0; i < 6; ++i)
+                        j += (i ? "," : "") + std::string("{\"ID\":") + std::to_string(700 + i) + ",\"Title\":\"" + names[i] +
+                             "\",\"NumAchievements\":" + std::to_string(20 + i * 9) + ",\"Points\":" + std::to_string(200 + i * 85) +
+                             ",\"ImageUrl\":\"https://media.retroachievements.org/Images/" + std::to_string(i + 1) + ".png\"}";
+                    return say("{\"Success\":true,\"Response\":[" + (trouble == 3 ? std::string() : j) + "]}");
+                }
+                if (has("r=allprogress"))
+                    return say("{\"Success\":true,\"Response\":{\"700\":{\"Achievements\":20,\"Unlocked\":9},\"702\":{\"Achievements\":38,\"Unlocked\":38}}}");
+                if (has("r=patch"))
+                {
+                    const int id = atoi(all.c_str() + all.find("&g=") + 3), n = 20 + (id - 700) * 9;
+                    static const char *const words[] = {"First Steps", "Bug Collector", "Night Owl", "Speed Runner", "Perfectionist", "Secret Garden",
+                                                        "Rainy Day", "Full House", "Long Haul", "Last Bloom", "The Long Way Around the Whole Island Without Stopping"};
+                    std::string j;
+                    for (int i = 0; i < n; ++i)
+                        j += (i ? "," : "") + std::string("{\"ID\":") + std::to_string(id * 100 + i) + ",\"Title\":\"" + words[i % 11] +
+                             "\",\"Description\":\"Finish the second garden without a single flower wilting, before the rain comes.\",\"Points\":" +
+                             std::to_string((i % 5 + 1) * 5) + ",\"Flags\":3,\"Rarity\":" + std::to_string(90.0 / (i + 1)) + ",\"Type\":" +
+                             (i % 9 == 4 ? "\"missable\"" : i % 9 == 6 ? "\"progression\"" : "null") + ",\"BadgeName\":\"" + std::to_string(i % 8 + 1) + "\"}";
+                    return say("{\"Success\":true,\"PatchData\":{\"ID\":" + std::to_string(id) + ",\"Title\":\"" + names[(id - 700) % 6] +
+                               "\",\"ImageIconURL\":\"https://media.retroachievements.org/Images/" + std::to_string((id - 700) % 6 + 1) + ".png\",\"Achievements\":[" + j + "]}}");
+                }
+                if (has("r=unlocks"))
+                {
+                    const int id = atoi(all.c_str() + all.find("&g=") + 3);
+                    std::string j;
+                    for (int i = 0; i < 9; ++i)
+                        j += (i ? "," : "") + std::to_string(id * 100 + i);
+                    return say("{\"Success\":true,\"UserUnlocks\":[" + j + "]}");
+                }
+                if (has("media.retroachievements.org"))
+                    return file(badges + "/PRVW0" + std::to_string((atoi(url.c_str() + url.rfind('/') + 1) + 7) % 8 + 1) + ".png");
+                if (has("/search/autocomplete/"))
+                    return say(has("Nobody") ? "{\"success\":true,\"data\":[]}"
+                                             : "{\"success\":true,\"data\":[{\"id\":5,\"name\":\"Garden Critters\",\"release_date\":1006000000},{\"id\":6,\"name\":\"Garden Critters 2: The Greenhouse\",\"release_date\":1106000000},{\"id\":7,\"name\":\"Critter Gardens\"}]}");
+                static const struct { const char *path, *kind; int n, w, h; } kLists[] = {
+                    {"dimensions=512x512", "icons", 17, 512, 512}, {"dimensions=600x900", "covers", 12, 600, 900}, {"dimensions=920x430", "banners", 12, 920, 430},
+                    {"dimensions=3840x1240", "heroes", 8, 1920, 620}, {"/logos/game/", "logos", 10, 1100, 460}};
+                for (const auto &l : kLists)
+                    if (has(l.path) && has("/game/"))
+                    {
+                        static const char *const who[] = {"Marigold", "tinybot", "A Very Long Name That Goes On and On and On", "Juniper"};
+                        std::string j;
+                        for (int i = 0; i < (trouble == 3 ? 0 : l.n); ++i)
+                        {
+                            const std::string at = "https://cdn2.steamgriddb.com/" + std::string(l.kind) + "-" + std::to_string(i) + ".png";
+                            j += (i ? "," : "") + std::string("{\"id\":") + std::to_string(i + 1) + ",\"width\":" + std::to_string(l.w) + ",\"height\":" +
+                                 std::to_string(l.h) + ",\"url\":\"" + at + "\",\"thumb\":\"" + at + "\",\"author\":{\"name\":\"" + who[i % 4] + "\"}}";
+                        }
+                        return say("{\"success\":true,\"total\":" + std::to_string(l.n) + ",\"limit\":50,\"data\":[" + j + "]}");
+                    }
+                if (has("gamesdb-api.launchbox-app.com/api/search/"))
+                    return say(has("Nobody") ? "{\"count\":0,\"data\":[]}"
+                                             : "{\"count\":3,\"data\":[{\"gameKey\":77,\"name\":\"Garden Critters\",\"platformName\":\"Windows\"},{\"gameKey\":78,\"name\":\"Garden Critters\",\"platformName\":\"Nintendo GameCube\"},{\"gameKey\":79,\"name\":\"Garden Critters 2: The Greenhouse\",\"platformName\":\"Nintendo Wii\"}]}");
+                if (has("gamesdb-api.launchbox-app.com/api/games/details/"))
+                {
+                    static const struct { const char *type, *file, *region; int n, w, h; } kTypes[] = {
+                        {"Fanart - Background Thumb", "wide", "", 8, 1920, 1080}, {"Screenshot - Gameplay Thumb", "wide", "", 5, 1448, 1080},
+                        {"Box - Front Thumb", "covers", "North America", 5, 1000, 1500}, {"Box - 3D Thumb", "covers", "Europe", 3, 528, 808},
+                        {"Clear Logo Thumb", "logos", "World", 6, 1100, 460}, {"Banner Thumb", "banners", "", 4, 460, 215}, {"Disc Thumb", "icons", "Japan", 4, 1267, 1267}};
+                    std::string j;
+                    for (const auto &t : kTypes)
+                        for (int i = 0; i < (trouble == 3 ? 0 : t.n); ++i)
+                            j += (j.empty() ? "" : ",") + std::string("{\"imageTypeName\":\"") + t.type + "\",\"imageFileName\":\"" + t.file + "-" + std::to_string(i) +
+                                 ".png\",\"fullGameImageFileName\":\"" + t.file + "-" + std::to_string(i) + ".png\",\"regionName\":" +
+                                 (*t.region ? "\"" + std::string(t.region) + "\"" : std::string("null")) + ",\"fullGameImageWidth\":" + std::to_string(t.w) +
+                                 ",\"fullGameImageHeight\":" + std::to_string(t.h) + "}";
+                    return say("{\"gameKey\":78,\"name\":\"Garden Critters\",\"gameImages\":[" + j + "]}");
+                }
+                if (has("images.launchbox-app.com/"))
+                    return file(art_dir_ + url.substr(url.rfind('/')));
+                if (has("cdn2.steamgriddb.com/"))
+                    return file(art_dir_ + url.substr(url.rfind('/')));
+                return 404;
+            }
+        };
+        porpoise::online::set_web([] { return std::make_unique<Web>(); });
+        static porpoise::ui::App::RaState ra;
+        porpoise::racat::init(out, [](std::string &u, std::string &t) {
+            u = ra.user;
+            t = "token";
+            return ra.signed_in;
+        });
+        porpoise::sgdb::init(out);
+        ui.set_achievement_source([](const std::string &id, bool) {
+            porpoise::ui::AchievementSet s;
+            std::string text;
+            if (porpoise::online::read_file(std::string(g_new_out) + "/achievements/" + id + ".txt", text))
+                porpoise::ui::parse_achievements(text, s);
+            return s;
+        });
+        g_new_out = out;
+        ui.set_ra([] { return ra; }, [](const std::string &, const std::string &) { return true; }, [] { ra = {}; });
+        auto shot = [&](const char *name) {
+            for (int k = 0; k < 60 || (!porpoise::online::idle() && k < 400); ++k)
+            {
+                settle();
+                usleep(3000);
+            }
+            for (int k = 0; k < 160; ++k)
+            {
+                settle();
+                gfx.begin(0, float(W), float(H), 12.0f, 0.0f, false);
+                ui.draw(12.0);
+                usleep(1500);
+            }
+            render(("new-" + std::string(name)).c_str(), [&] { ui.draw(12.0); });
+        };
+        if (const char *n = getenv("PV_NEW_FUZZ"))
+        {
+            unsigned seed = unsigned(settings.ui_theme * 91 + 3);
+            const auto rnd = [&seed](unsigned m) { return (seed = seed * 1103515245u + 12345u) / 65536u % m; };
+            const std::uint32_t keys[] = {1u, kDown, kLeft, kRight, kCross, kCircle, kSquare, kTriangle, 1u << 8, kR1, 1u << 10, 1u << 11, 1u << 12};
+            settings.reduced_motion = false;
+            for (int k = 0; k < atoi(n); ++k)
+            {
+                if (k % 80 == 0)
+                {
+                    trouble = rnd(3) ? 0 : int(rnd(4));
+                    ra.signed_in = rnd(4) != 0;
+                    ra.user = ra.signed_in ? "Ripalda" : "";
+                    porpoise::racat::account_changed();
+                    if (rnd(3) == 0)
+                        porpoise::sgdb::forget_key();
+                    else
+                        porpoise::sgdb::try_key("0123456789abcdef0123456789abcdef");
+                    const unsigned what = rnd(6);
+                    if (what == 0)
+                        ui.preview_menu(true);
+                    else if (what == 1)
+                        ui.preview_all_achievements();
+                    else if (what == 2)
+                        ui.preview_open_details(int(rnd(4)));
+                    else if (what == 3)
+                        ui.preview_art_key();
+                    else
+                        ui.preview_open_tile_art(int(rnd(4)));
+                }
+                Input in;
+                in.held = keys[rnd(13)] | (rnd(12) == 0 ? keys[rnd(13)] : 0u);
+                ui.update(in, 0.016);
+                gfx.begin(0, float(W), float(H), 12.0f, 0.0f, false);
+                ui.draw(12.0 + k * 0.016);
+                ui.update(none, rnd(8) ? 0.016 : 0.4);
+                if (k % 16 == 0)
+                    usleep(1000);
+            }
+            std::printf("fuzz done\n");
+            return 0;
+        }
+        /* PV_FILM=<file or pipe>: a game's page, down to its achievements as they arrive, about them and back up,
+         * 60 pictures a second (raw RGBA). */
+        if (const char *to = getenv("PV_FILM"))
+        {
+            int mine = 0;
+            for (int i = 0; i < int(lib.games().size()); ++i)
+                if (lib.games()[std::size_t(i)].title == "Garden Critters")
+                    mine = i;
+            ra.signed_in = true;
+            ra.user = "Ripalda";
+            ra.points = 1284;
+            porpoise::racat::account_changed();
+            if (settings.ui_theme == 14)
+                ui.preview_starcube(0, true);
+            ui.preview_open_details(mine);
+            for (int k = 0; k < 80; ++k)
+            {
+                ui.update(none, 0.005); /* (not on the page long enough to ask for them by itself) */
+                gfx.begin(0, float(W), float(H), 12.0f, 0.0f, false);
+                ui.draw(12.0);
+                usleep(4000);
+            }
+            settings.reduced_motion = false;
+            held = true;
+            film = std::fopen(to, "wb");
+            double t = 12.0;
+            const auto go = [&](double seconds, std::uint32_t bit = 0) {
+                for (int k = 0; k < int(seconds * 60.0 + 0.5); ++k)
+                {
+                    Input in;
+                    in.held = k < 4 ? bit : 0u;
+                    ui.update(in, 1.0 / 60.0);
+                    t += 1.0 / 60.0;
+                    render_time = float(t);
+                    render("film", [&] { ui.draw(t); });
+                }
+            };
+            go(0.9);
+            go(1.9, settings.ui_theme == 19 ? kDown : kSquare);
+            held = false;
+            usleep(400000);
+            go(1.7);
+            go(0.35, kRight);
+            go(0.35, kRight);
+            go(0.35, kDown);
+            go(0.35, kDown);
+            go(0.8, kDown);
+            go(1.4, kCircle);
+            std::fclose(film);
+            film = nullptr;
+            return 0;
+        }
+        settle();
+        int mine = 0;
+        for (int i = 0; i < int(lib.games().size()); ++i)
+            if (lib.games()[std::size_t(i)].title == "Garden Critters")
+                mine = i;
+        ui.preview_menu(true);
+        shot("menu-out");
+        ui.preview_menu(false);
+        const auto inside = [&] {
+            if (settings.ui_theme == 14)
+                ui.preview_starcube(0, true);
+        };
+        inside();
+        ui.preview_open_details(mine);
+        shot("details-out");
+        press(settings.ui_theme == 19 ? kDown : kSquare);
+        shot("ach-out");
+        press(kCircle);
+        ra.signed_in = true;
+        ra.user = "Ripalda";
+        ra.points = 1284;
+        porpoise::racat::account_changed();
+        trouble = 1;
+        settle();
+        press(settings.ui_theme == 19 ? kDown : kSquare);
+        shot("ach-offline");
+        trouble = 0;
+        press(kCross);
+        shot("ach-set");
+        press(kSquare);
+        shot("ach-hidden");
+        press(kSquare);
+        press(kCircle);
+        shot("details-in");
+        press(kCircle, 2);
+        ui.preview_home();
+        settle();
+        ui.preview_menu(true);
+        shot("menu-in");
+        press(kDown, 5);
+        shot("menu-ra");
+        press(kCross);
+        shot("profile");
+        press(kCircle);
+        ui.preview_menu(true);
+        press(kTriangle);
+        shot("menu-settings");
+        press(kCircle);
+        ui.preview_menu(false);
+        ui.preview_home();
+        settle();
+        inside();
+        ui.preview_open_tile_art(mine);
+        shot("tile-icon");
+        press(kDown, 3);
+        press(kCross);
+        auto wait = [&] {
+            for (int k = 0; k < 30; ++k)
+            {
+                settle();
+                usleep(3000);
+            }
+        };
+        wait();
+        shot("find-lb-icons");
+        press(kR1, 3);
+        wait();
+        shot("find-lb-backdrops");
+        press(kR1, 2);
+        wait();
+        shot("find-lb-screens");
+        press(kSquare);
+        shot("find-lb-which");
+        press(kCircle);
+        press(kR1);
+        press(kL2);
+        wait();
+        shot("find-nokey");
+        press(kCross);
+        shot("key");
+        press(kCross);
+        shot("key-type");
+        press(kCircle);
+        porpoise::phonepad::g_preview_signin_seen = true;
+        shot("key-phone");
+        porpoise::phonepad::g_preview_signin_seen = false;
+        porpoise::sgdb::try_key("0123456789abcdef0123456789abcdef");
+        wait();
+        shot("find-icons");
+        press(kR1);
+        shot("find-covers");
+        press(kR1);
+        shot("find-banners");
+        press(kR1);
+        press(kDown);
+        shot("find-backdrops");
+        press(kR1);
+        press(kRight, 2);
+        press(kDown);
+        shot("find-logos");
+        press(kSquare);
+        shot("find-which");
+        press(kCircle);
+        press(kTriangle);
+        shot("find-name");
+        press(kCircle);
+        press(kCross);
+        shot("tile-logo");
+        std::printf("logo: %s\n", ui.preview_art_logo().c_str());
+        press(kDown);
+        press(kCross);
+        shot("find-logos-2");
+        press(1u << 8);
+        shot("find-backdrops-2");
+        press(kDown);
+        press(kCross);
+        shot("tile-background");
+        press(1u << 8);
+        settle();
+        press(kDown, 3);
+        press(kCross);
+        shot("find-again");
+        press(kRight, 2);
+        press(kCross);
+        shot("tile-icon-art");
+        press(kDown, 4);
+        press(kCross);
+        shot("tile-name");
+        press(kCircle, 3);
+        ui.preview_home();
+        trouble = 2;
+        settle();
+        inside();
+        ui.preview_open_tile_art(1);
+        settle();
+        press(kDown, 3);
+        press(kCross);
+        shot("find-busy");
+        trouble = 0;
+        press(kCircle, 2);
+        ui.preview_art_key();
+        shot("key-have");
+        press(kCircle);
+        /* Home screen tiles: a game's own to remove, and the list of them all. */
+        {
+            const std::string art = out + "/home-art";
+            mkdir(art.c_str(), 0777);
+            mkdir("/data", 0777);
+            mkdir("/data/homebrew", 0777);
+            std::FILE *list = std::fopen((art + "/forwarders.txt").c_str(), "w");
+            for (int k = 0; list && k < 5; ++k)
+            {
+                const auto &game = lib.games()[std::size_t(k)];
+                const std::string id = "PPSA" + std::to_string(98001 + k), folder = "/data/homebrew/" + id;
+                mkdir(folder.c_str(), 0777);
+                mkdir((folder + "/sce_sys").c_str(), 0777);
+                if (std::FILE *f = std::fopen((folder + "/sce_sys/param.json").c_str(), "w"))
+                {
+                    std::fprintf(f, "{\"contentId\":\"X-PORPOISEFWD\",\"localizedParameters\":{\"en-US\":{\"titleName\":\"%s\"}}}", game.title.c_str());
+                    std::fclose(f);
+                }
+                std::fprintf(list, "%s\t%s\n", id.c_str(), game.path.c_str());
+            }
+            if (list)
+                std::fclose(list);
+        }
+        ui.preview_game_settings(1);
+        settle();
+        ui.preview_section("Home Screen", 3);
+        shot("tile-rows");
+        press(kDown);
+        shot("tile-remove");
+        press(kCross);
+        shot("tile-ask");
+        press(kRight);
+        press(kCross);
+        shot("tile-gone");
+        press(kCircle);
+        shot("tile-after");
+        press(kCircle, 3);
+        ui.preview_home();
+        ui.preview_menu(true);
+        press(kTriangle);
+        settle();
+        ui.preview_section("Games", 0);
+        press(kDown, 30);
+        shot("tiles-list");
+        press(kCross);
+        shot("tiles-ask");
+        press(kRight);
+        press(kCross);
+        press(kCircle);
+        shot("tiles-after");
+        /* A pop-up opened with the PS button: the in-game menu on that achievement. */
+        for (auto &game : lib.games())
+            if (game.id == "PRVW03" || &game == &lib.games()[std::size_t(mine)])
+            {
+                std::string text;
+                porpoise::ui::AchievementSet set;
+                if (!porpoise::online::read_file(out + "/achievements/" + game.id + ".txt", text) || !porpoise::ui::parse_achievements(text, set) || set.list.size() < 12)
+                    continue;
+                porpoise::Settings play = settings;
+                ui.open_game_menu(&game, &play);
+                ui.menu_show_achievement(set.list[11].title);
+                for (int k = 0; k < 90; ++k)
+                    ui.update_game_menu(none, 0.016);
+                Texture *frame = gfx.texture_file(covers + "/PRVW07.png");
+                render("new-popup-menu", [&] {
+                    gfx.background();
+                    if (frame)
+                        gfx.image(frame, 0, 0, 1920, 1080, rgba(0xFFFFFF));
+                    ui.draw_game_menu(12.0);
+                });
+                break;
+            }
+        return 0;
+    }
+
+    /* PV_ACH=<theme>: signing in to RetroAchievements and the Achievements pages (PV_UI_MODE,
+     * PV_HUB_LANG as for the others). */
+    if (const char *at = getenv("PV_ACH"))
+    {
+        settings.ui_theme = atoi(at);
+        if (const char *m = getenv("PV_UI_MODE"))
+            settings.ui_mode = atoi(m);
+        if (const char *lang = getenv("PV_HUB_LANG"))
+        {
+            settings.ui_language = atoi(lang);
+            porpoise::ui::apply_language(settings.ui_language);
+        }
+        ui.restart_fresh();
+        for (int k = 0; k < 40 || (gfx.theme_fonts_busy() && k < 4000); ++k)
+        {
+            settle();
+            usleep(2000);
+        }
+        if (settings.ui_theme == 14)
+            ui.preview_starcube(3, true);
+        settings.reduced_motion = true; /* (where each thing ends up, not on its way there) */
+        const std::string dir = out + "/achievements";
+        mkdir(dir.c_str(), 0777);
+        mkdir((dir + "/badges").c_str(), 0777);
+        static std::map<std::string, porpoise::ui::AchievementSet> sets;
+        const char *const names[] = {"Garden Critters", "Comet Racers", "Haunted Manor", "Island Adventure", "Kart Party", "Mech Hunter", "Sky Sail",
+                                     "Wizard School of the Northern Lights"};
+        const char *const words[] = {"First Steps", "Bug Collector", "Night Owl", "Speed Runner", "Perfectionist", "Secret Garden", "Rainy Day",
+                                     "Full House", "Long Haul", "Last Bloom", "The Long Way Around the Whole Island Without Stopping"};
+        const long long now = 1798300000;
+        for (int k = 0; k < 8; ++k)
+        {
+            porpoise::ui::AchievementSet set;
+            set.game_id = unsigned(11 + k);
+            set.title = names[k];
+            set.badge_url = "https://x/set" + std::to_string(k) + ".png";
+            const int n = k == 1 ? 12 : 60 - k * 5, got = k == 1 ? 12 : k == 7 ? 0 : 26 - k * 3;
+            for (int i = 0; i < n; ++i)
+            {
+                porpoise::ui::Achievement a;
+                a.id = unsigned(k * 100 + i);
+                a.points = (i % 5 + 1) * 5;
+                a.unlocked = i < got;
+                a.unlock_time = a.unlocked ? now - (long long)(i * 7 + k) * 40000 : 0;
+                a.type = i % 9 == 4 ? 1 : i % 9 == 6 ? 2 : i == n - 1 ? 3 : 0;
+                a.rarity = 88.0f / float(i + 1);
+                a.progress = !a.unlocked && i % 4 == 0 ? "3/10" : "";
+                a.title = words[i % 11];
+                a.description = i % 3 ? "Finish the second garden without a single flower wilting, before the rain comes." : "Reach the greenhouse.";
+                a.badge_url = "https://x/b" + std::to_string((k * 3 + i) % 8) + ".png";
+                set.points_total += a.points;
+                set.points += a.unlocked ? a.points : 0;
+                set.list.push_back(a);
+            }
+            set.total = n;
+            set.unlocked = got;
+            const std::string id = "PRVW" + std::string(1, char('0' + k)) + "1";
+            sets[id] = set;
+            if (std::FILE *f = std::fopen((dir + "/" + id + ".txt").c_str(), "w"))
+                std::fclose(f);
+            for (const std::string &b : {"b" + std::to_string(k), "set" + std::to_string(k)})
+                std::system(("cp '" + covers + "/PRVW0" + std::to_string(k + 1) + ".png' '" + dir + "/badges/" + b + ".png' 2>/dev/null").c_str());
+        }
+        ui.set_achievement_source([](const std::string &id, bool) {
+            const auto it = sets.find(id);
+            return it != sets.end() ? it->second : sets.begin()->second;
+        });
+        static porpoise::ui::App::RaState ra;
+        ui.set_ra([] { return ra; }, [](const std::string &, const std::string &) { return true; }, [] { ra = {}; });
+        auto shot = [&](const char *name) {
+            for (int k = 0; k < 40; ++k)
+            {
+                settle();
+                usleep(3000);
+            }
+            render(("ach-" + std::string(name)).c_str(), [&] { ui.draw(12.0); });
+        };
+        if (const char *n = getenv("PV_ACH_FUZZ"))
+        {
+            /* Any button at any time over the sign-in, the account and the Achievements pages. */
+            unsigned seed = unsigned(settings.ui_theme * 77 + 5);
+            const auto rnd = [&seed](unsigned m) { return (seed = seed * 1103515245u + 12345u) / 65536u % m; };
+            const std::uint32_t keys[] = {1u, kDown, kLeft, kRight, kCross, kCircle, kSquare, kTriangle, 1u << 8, kR1, 1u << 10, 1u << 11, 1u << 12};
+            settings.reduced_motion = false;
+            for (int k = 0; k < atoi(n); ++k)
+            {
+                if (k % 60 == 0)
+                {
+                    ra.signed_in = rnd(3) != 0;
+                    ra.busy = !ra.signed_in && rnd(4) == 0;
+                    ra.user = ra.signed_in ? "Ripalda" : "";
+                    ra.message = rnd(3) ? "" : "Wrong username or password.";
+                    porpoise::phonepad::g_preview_signin_seen = rnd(2);
+                    if (rnd(4) == 0)
+                        ui.preview_vsync(rnd(2));
+                    else if (rnd(2))
+                        ui.preview_all_achievements();
+                    else
+                        ui.preview_account(rnd(2), int(rnd(2)), int(rnd(5)), int(rnd(10)));
+                }
+                Input in;
+                in.held = keys[rnd(13)] | (rnd(12) == 0 ? keys[rnd(13)] : 0u);
+                ui.update(in, 0.016);
+                gfx.begin(0, float(W), float(H), 12.0f, 0.0f, false);
+                ui.draw(12.0 + k * 0.016);
+                ui.update(none, rnd(8) ? 0.016 : 0.4);
+            }
+            std::printf("fuzz done\n");
+            return 0;
+        }
+        ui.preview_account(false, 0, 0, 0);
+        shot("signin");
+        ra.message = "Wrong username or password.";
+        shot("wrong");
+        ra.message.clear();
+        porpoise::phonepad::g_preview_signin_seen = true;
+        shot("phone");
+        porpoise::phonepad::g_preview_signin_seen = false;
+        settle();
+        ui.preview_account(true, 0, 1, 2);
+        shot("type-user");
+        ui.preview_account(true, 1, 2, 7);
+        shot("type-pass");
+        ra.signed_in = true;
+        ra.user = "Ripalda";
+        ra.points = 1284;
+        ui.preview_account(false, 0, 0, 0);
+        shot("account");
+        press(kCross);
+        shot("all");
+        press(kDown);
+        press(kCross);
+        shot("set");
+        press(kDown, 3);
+        press(kRight, 2);
+        shot("set-locked");
+        press(kR1);
+        press(kTriangle);
+        shot("set-rare");
+        press(kCircle, 4);
+        settle();
+        /* a game's page, its achievements and back */
+        press(settings.ui_theme == 1 ? kCross : kSquare);
+        shot("page");
+        press(settings.ui_theme == 19 ? kDown : kSquare);
+        shot("page-set");
+        press(kCircle);
+        shot("page-back");
+        press(kCircle, 2);
+        settle();
+        /* V-Sync and Frame Generation: each question, each answer */
+        ui.preview_vsync(true);
+        shot("vsync-off");
+        press(kCross);
+        settle();
+        std::printf("keep on: %d\n", int(ui.preview_vsync_is(true, true)));
+        for (int k = 0; k < 4; ++k)
+        {
+            ui.preview_vsync(k < 2);
+            if (k == 2)
+                shot("vsync-on");
+            settle();
+            press(k % 2 ? kLeft : kRight);
+            press(kCross);
+            settle();
+            std::printf("ask %s, %s: both off %d, both on %d, gen off %d\n", k < 2 ? "off" : "on", k % 2 ? "left" : "right",
+                        int(ui.preview_vsync_is(false, false)), int(ui.preview_vsync_is(true, true)),
+                        int(ui.preview_vsync_is(false, false)));
+        }
+        ui.preview_vsync(true);
+        settle();
+        press(kCircle);
+        std::printf("circle: both on %d\n", int(ui.preview_vsync_is(true, true)));
+        return 0;
+    }
+
     /* PV_GLASS2=1: the Porpoise look's other screens: a game's achievements
      * list, the Apply question, the Online Hub, the launch screen and the
      * in-game menu; then stop. */
@@ -1376,6 +2123,649 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    /* PV_ALL_FUZZ=<theme>, PV_ALL_N=<n>: any button at any time, starting from any page or pop-up (a crash hunt). */
+    if (const char *look = getenv("PV_ALL_FUZZ"))
+    {
+        settings.ui_theme = atoi(look);
+        if (const char *lang = getenv("PV_HUB_LANG"))
+        {
+            settings.ui_language = atoi(lang);
+            porpoise::ui::apply_language(atoi(lang));
+        }
+        ui.preview_look_changed();
+        for (int k = 0; k < 40 || (gfx.theme_fonts_busy() && k < 4000); ++k)
+        {
+            settle();
+            usleep(2000);
+        }
+        unsigned seed = unsigned(settings.ui_theme * 131 + 11) + unsigned(getenv("PV_SEED") ? atoi(getenv("PV_SEED")) : 0) * 7919u;
+        const auto rnd = [&seed](unsigned m) { return (seed = seed * 1103515245u + 12345u) / 65536u % m; };
+        const std::uint32_t keys[] = {1u, kDown, kLeft, kRight, kCross, kCross, kCircle, kSquare, kTriangle, 1u << 8, 1u << 9, 1u << 10, 1u << 11, 1u << 12, kDown, kRight};
+        const int n = getenv("PV_ALL_N") ? atoi(getenv("PV_ALL_N")) : 2000;
+        const int theme = settings.ui_theme;
+        for (int k = 0; k < n; ++k)
+        {
+            if (k % 60 == 0)
+            {
+                if (settings.ui_theme != theme) /* (Settings was in there) */
+                {
+                    settings.ui_theme = theme;
+                    ui.preview_look_changed();
+                }
+                settings.reduced_motion = rnd(5) == 0;
+                const unsigned what = rnd(16);
+                const int g = int(rnd(4));
+                std::fprintf(stderr, "all %d: %u\n", k, what);
+                switch (what)
+                {
+                case 0: ui.preview_home(); break;
+                case 1: ui.preview_sort(); break;
+                case 2: ui.preview_game_settings(g); break;
+                case 3: ui.preview_hub_open(); break;
+                case 4: ui.preview_phone_connect(); break;
+                case 5: ui.preview_code("Infinite Health", "04"); break;
+                case 6: ui.preview_system(int(rnd(3)), 0); break;
+                case 7: ui.preview_dns("", ""); break;
+                case 8: ui.preview_share_open(int(rnd(2))); break;
+                case 9: ui.preview_wii_guide(); break;
+                case 10: ui.preview_shots(rnd(2)); break;
+                case 11: ui.preview_whats_new(); break;
+                case 12: ui.preview_open_details(g); break;
+                case 13: ui.preview_dialog(rnd(2)); break;
+                case 14: ui.preview_add_controller(0); break;
+                default: ui.preview_real_remote_setup(); break;
+                }
+            }
+            Input in;
+            in.held = keys[rnd(16)] | (rnd(14) == 0 ? keys[rnd(16)] : 0u);
+            ui.update(in, 0.016);
+            gfx.begin(0, float(W), float(H), 12.0f, 0.0f, false);
+            ui.draw(12.0 + k * 0.016);
+            ui.update(none, rnd(8) ? 0.016 : 0.4);
+        }
+        std::printf("fuzz done\n");
+        return 0;
+    }
+
+    /* PV_SORT=<theme>: Sort & Filter over the library in that look, each row picked. */
+    if (const char *look = getenv("PV_SORT"))
+    {
+        settings.ui_theme = atoi(look);
+        if (const char *lang = getenv("PV_HUB_LANG"))
+        {
+            settings.ui_language = atoi(lang);
+            porpoise::ui::apply_language(atoi(lang));
+        }
+        ui.preview_look_changed();
+        for (int k = 0; k < 40 || (gfx.theme_fonts_busy() && k < 4000); ++k)
+        {
+            settle();
+            usleep(2000);
+        }
+        ui.preview_sort();
+        for (int i = 0; i < 3; ++i)
+        {
+            settle();
+            render(("sort-" + std::to_string(i)).c_str(), [&] { ui.draw(12.0); });
+            press(kDown);
+        }
+        return 0;
+    }
+
+    /* PV_HELP=1: the lines each setting's help takes, in every language and both looks. */
+    if (getenv("PV_HELP"))
+    {
+        for (int theme : {int(porpoise::ui::ThemeId::Glass), int(porpoise::ui::ThemeId::Porpoise)})
+            for (int lang = 1; lang <= porpoise::ui::kLanguages; ++lang)
+            {
+                settings.ui_theme = theme;
+                settings.ui_language = lang;
+                ui.preview_phone_setting(theme);
+                porpoise::ui::apply_language(lang);
+                for (int k = 0; k < 40 || (gfx.theme_fonts_busy() && k < 4000); ++k)
+                {
+                    settle();
+                    usleep(2000);
+                }
+                const bool glass = theme == int(porpoise::ui::ThemeId::Glass);
+                for (int page = 0; page < 2; ++page)
+                {
+                    if (page)
+                        ui.preview_game_settings(0);
+                    else
+                        ui.preview_phone_setting(theme);
+                    settle();
+                    int over[3] = {0, 0, 0}, worst = 0;
+                    std::string which;
+                    const auto a = ui.preview_help_lines(glass ? 22.0f : 23.0f, glass ? 1288.0f : 1190.0f, glass ? 1 : 0);
+                    const auto b = ui.preview_help_lines(20.0f, glass ? 1288.0f : 1190.0f, glass ? 1 : 0);
+                    for (std::size_t i = 0; i < a.size(); ++i)
+                    {
+                        over[0] += a[i].first > 2;
+                        over[1] += a[i].first > 3;
+                        over[2] += b[i].first > (glass ? 4 : 3);
+                        if (b[i].first > worst)
+                            worst = b[i].first, which = b[i].second;
+                    }
+                    std::printf("help: theme %d language %d %s: %d helps, %d over 2 lines, %d over 3, %d too long small; longest %d: %s\n",
+                                theme, lang, page ? "game" : "all", int(a.size()), over[0], over[1], over[2], worst, which.c_str());
+                }
+            }
+        return 0;
+    }
+
+    /* PV_CUTS=1: each way from page to page in every look, frame by frame, told by how much of the
+     * picture changes at once: a hard cut stands out. */
+    if (getenv("PV_CUTS"))
+    {
+        const auto *px = static_cast<const unsigned char *>(mapped);
+        std::vector<unsigned char> before;
+        const auto small = [&] {
+            std::vector<unsigned char> out;
+            for (unsigned y = 4; y < H; y += 12)
+                for (unsigned x = 4; x < W; x += 12)
+                    for (int c = 0; c < 3; ++c)
+                        out.push_back(px[(std::size_t(y) * W + x) * 4 + unsigned(c)]);
+            return out;
+        };
+        const int themes[] = {int(porpoise::ui::ThemeId::Glass), int(porpoise::ui::ThemeId::Porpoise),
+                              int(porpoise::ui::ThemeId::Revolution), int(porpoise::ui::ThemeId::StarCube)};
+        for (int theme : themes)
+        {
+            if (getenv("PV_CUTS") && atoi(getenv("PV_CUTS")) > 1 && atoi(getenv("PV_CUTS")) != theme + 100)
+                continue;
+            settings.ui_theme = theme;
+            settings.ui_mode = 0;
+            double t = 40;
+            const auto frame = [&](const Input &in) {
+                ui.update(in, 1 / 60.0);
+                t += 1 / 60.0;
+                render_time = float(t);
+                static int kept = 0;
+                render(getenv("PV_CUTS_KEEP") ? ("cut-" + std::to_string(kept++)).c_str() : "cut", [&] { ui.draw(t); });
+                return small();
+            };
+            const auto way = [&](const char *name, std::uint32_t bit) {
+                for (int i = 0; i < 40; ++i)
+                    ui.update(none, 1 / 60.0);
+                before = frame(none);
+                before = frame(none);
+                Input in;
+                in.held = bit;
+                double total = 0, worst = 0;
+                int at = 0, moving = 0;
+                std::string list;
+                for (int f = 0; f < 34; ++f)
+                {
+                    const auto now = frame(f == 0 ? in : none);
+                    double d = 0;
+                    for (std::size_t i = 0; i < now.size(); ++i)
+                        d += std::abs(int(now[i]) - int(before[i]));
+                    d /= double(now.size());
+                    total += d;
+                    if (d > worst)
+                        worst = d, at = f;
+                    if (d > 0.25)
+                        moving = f + 1;
+                    char b[16];
+                    std::snprintf(b, sizeof b, " %.1f", d);
+                    if (f < 20)
+                        list += b;
+                    before = now;
+                }
+                std::printf("cuts: theme %d %-26s change %5.1f, most in one frame %4.1f%% (frame %d), settles in %d ms:%s\n", theme, name,
+                            total, total > 0 ? 100 * worst / total : 0, at, int(moving * 16.7), list.c_str());
+            };
+            ui.restart_fresh();
+            settle();
+            way("next game", kRight);
+            way("details", kSquare);
+            way("back", kCircle);
+            way("menu", kTriangle);
+            way("menu closes", kCircle);
+            if (getenv("PV_CUTS_KEEP"))
+                continue;
+            ui.preview_phone_setting(theme);
+            settle();
+            press(kCircle);
+            settle();
+            ui.preview_section("Controls", 0);
+            way("next row", kDown);
+            ui.preview_section("Controls", 0);
+            way("add a controller", kCross);
+            way("next controller", kRight);
+            way("back to settings", kCircle);
+            ui.preview_section("Games", 0);
+            settle();
+            press(kDown, 2);
+            way("choose a folder", kCross);
+            way("back to settings", kCircle);
+            ui.preview_dialog(false);
+            way("pop-up opening", 0);
+            way("pop-up closing", kCircle);
+        }
+        return 0;
+    }
+
+    /* PV_FLOW=<theme>: the row of cases on its way along, a picture every third frame. */
+    if (const char *fl = getenv("PV_FLOW"))
+    {
+        settings.ui_theme = atoi(fl);
+        if (const char *mode = getenv("PV_UI_MODE"))
+            settings.ui_mode = atoi(mode);
+        ui.restart_fresh();
+        settle();
+        settle();
+        press(kRight, 5);
+        settle();
+        for (int f = 0; f < 60; ++f)
+        {
+            Input in;
+            in.held = f % 12 < 2 ? kRight : 0;
+            ui.update(in, 0.016);
+            render_time += 0.016f;
+            if (f % 3 == 0)
+                render(("flow-" + std::to_string(f / 3)).c_str(), [&] { ui.draw(12.0); });
+        }
+        return 0;
+    }
+
+    /* PV_KINDS=1 (with PV_TIME=1): what the room, and a panel over all of it, cost in each look. */
+    if (getenv("PV_KINDS"))
+    {
+        for (int theme = 0; theme < 24; ++theme)
+        {
+            settings.ui_theme = theme;
+            ui.preview_look_changed();
+            settle();
+            render("nothing", [&] { ui.draw(12.0); gfx.begin(0, float(W), float(H), 12.0f, 0.0f, false); });
+            render(("room-" + std::to_string(theme)).c_str(), [&] { ui.draw(12.0); gfx.begin(0, float(W), float(H), 12.0f, 0.0f, false); gfx.background(); });
+            render(("room+panel-" + std::to_string(theme)).c_str(), [&] {
+                ui.draw(12.0);
+                gfx.begin(0, float(W), float(H), 12.0f, 0.0f, false);
+                gfx.background();
+                gfx.panel(40, 40, 1840, 1000, rgba(0x1D45B8, 0.8f), 1, 30);
+            });
+        }
+        return 0;
+    }
+
+    /* PV_TOUR=1: every page in every look (PV_TOUR_LOOK=<n>: just that one). */
+    if (getenv("PV_TOUR"))
+    {
+        struct
+        {
+            const char *name;
+            int theme, mode;
+        } looks[] = {{"dark", int(porpoise::ui::ThemeId::Glass), 0}, {"oled", int(porpoise::ui::ThemeId::Glass), 1},
+                     {"light", int(porpoise::ui::ThemeId::Glass), 2}, {"legacy", int(porpoise::ui::ThemeId::Porpoise), 0},
+                     {"rev", int(porpoise::ui::ThemeId::Revolution), 0}, {"cube", int(porpoise::ui::ThemeId::StarCube), 0},
+                     {"oled-old", int(porpoise::ui::ThemeId::Midnight), 0}, {"paper", int(porpoise::ui::ThemeId::Paper), 0}};
+        const std::uint32_t kUp = 1u << 0;
+        for (int l = 0; l < int(sizeof looks / sizeof looks[0]); ++l)
+        {
+            if (const char *only = getenv("PV_TOUR_LOOK"); only && atoi(only) != l)
+                continue;
+            const std::string n = std::string("t-") + looks[l].name + "-";
+            settings.ui_theme = looks[l].theme;
+            settings.ui_mode = looks[l].mode;
+            if (const char *lang = getenv("PV_TOUR_LANG")) /* (1 English, 2 Spanish, ... as in Settings) */
+                settings.ui_language = atoi(lang);
+            ui.restart_fresh();
+            if (getenv("PV_TOUR_LANG"))
+            {
+                porpoise::ui::apply_language(settings.ui_language);
+                for (int k = 0; k < 40 || (gfx.theme_fonts_busy() && k < 4000); ++k)
+                {
+                    settle();
+                    usleep(2000);
+                }
+            }
+            settle();
+            settle();
+            const auto shot = [&](const std::string &tag) {
+                gfx.begin(0, float(W), float(H), render_time, 0.0f, false);
+                ui.draw(12.0);
+                for (int k = 0; k < 12; ++k) /* (what comes in by the clock is there by the picture's) */
+                    ui.update(none, 0.016);
+                render((n + tag).c_str(), [&] { ui.draw(12.0); });
+            };
+            shot("home");
+            press(kTriangle);
+            settle();
+            shot("menu");
+            press(kCircle);
+            settle();
+            press(kSquare);
+            settle();
+            settle();
+            shot("square");
+            press(kCircle);
+            settle();
+            /* Settings: every section, its top, further down and its end. */
+            const auto sections = [&](const std::string &tag) {
+                const std::vector<std::string> names = ui.preview_section_names();
+                for (std::size_t i = 0; i < names.size(); ++i)
+                {
+                    ui.preview_section(names[i], 0);
+                    settle();
+                    shot(tag + std::to_string(i) + "-a");
+                    press(kDown, 7);
+                    settle();
+                    shot(tag + std::to_string(i) + "-b");
+                    press(kDown, 9);
+                    settle();
+                    shot(tag + std::to_string(i) + "-c");
+                    ui.preview_section(names[i], 0);
+                    press(kUp);
+                    press(kUp);
+                }
+            };
+            ui.preview_phone_setting(looks[l].theme);
+            settle();
+            press(kCircle);
+            settle();
+            ui.preview_phone_setting(looks[l].theme);
+            settle();
+            press(kCircle); /* (the phone pop-up) */
+            settle();
+            const bool cube = looks[l].theme == int(porpoise::ui::ThemeId::StarCube);
+            if (cube)
+            {
+                ui.preview_starcube(3, true); /* (its pages are on the cube's faces) */
+                settle();
+                settle();
+            }
+            /* Pages opened from Settings as a player opens them, their rows' own way in and out. */
+            {
+                const char *const from[][2] = {{"Controls", "add"}, {"Controls", "test"}, {"Controls", "dual"}, {"Games", "folder"}};
+                const int down[] = {0, 1, 2, 2};
+                for (int k = 0; k < 4; ++k)
+                {
+                    ui.preview_section(from[k][0], 0);
+                    settle();
+                    press(kDown, down[k]);
+                    press(kCross);
+                    settle();
+                    shot(std::string("open-") + from[k][1]);
+                    press(kDown);
+                    press(kCross);
+                    settle();
+                    shot(std::string("open-") + from[k][1] + "-2");
+                    for (int back = 0; back < 6 && ui.preview_screen() != (cube ? 0 : 0); ++back)
+                    {
+                        press(kCircle);
+                        settle();
+                    }
+                    ui.preview_phone_setting(looks[l].theme);
+                    settle();
+                    press(kCircle);
+                    settle();
+                }
+            }
+            ui.preview_section("Controls", 0);
+            settle();
+            sections("set");
+            ui.preview_game_settings(0);
+            settle();
+            sections("game");
+            press(kCircle);
+            press(kCircle);
+            settle();
+            ui.restart_fresh();
+            settle();
+            ui.preview_dialog(false);
+            settle();
+            shot("dialog");
+            press(kCircle);
+            settle();
+            ui.preview_dialog(true);
+            settle();
+            shot("dialog-danger");
+            press(kCircle);
+            settle();
+            ui.preview_whats_new();
+            settle();
+            settle();
+            shot("whatsnew");
+            press(kCross);
+            settle();
+            ui.preview_checks();
+            settle();
+            shot("checks");
+            press(kCross);
+            settle();
+            ui.preview_phone_connect();
+            settle();
+            shot("phone");
+            press(kCircle);
+            settle();
+            ui.preview_achievements(0);
+            settle();
+            shot("achievements");
+            press(kCircle);
+            press(kCircle);
+            settle();
+            ui.preview_hub(0, false, 0);
+            settle();
+            shot("online");
+            ui.preview_hub(1, true, 1);
+            settle();
+            shot("online-in");
+            ui.preview_hub_close();
+            ui.preview_dns("167.235.229.36", "");
+            settle();
+            shot("dns");
+            ui.preview_dns_close();
+            ui.preview_glass(false, 0, false);
+            if (cube)
+                ui.preview_starcube(3, true);
+            settle();
+            for (int step = 0; step < 6; ++step)
+            {
+                ui.preview_controllers(step, false);
+                settle();
+                shot("ctl" + std::to_string(step));
+                press(kCircle);
+                settle();
+            }
+            ui.preview_glass(false, 0, false);
+            ui.preview_add_controller(0);
+            settle();
+            shot("addctl");
+            press(kCircle);
+            settle();
+            for (int c = 0; c < 4; ++c)
+            {
+                ui.preview_ctl_hub(c >= 2, c, c & 1, c == 3 ? 1 : -1, 0, 0);
+                settle();
+                shot("hub" + std::to_string(c));
+            }
+            press(kCircle);
+            press(kCircle);
+            settle();
+            ui.preview_mapping(0, 0);
+            settle();
+            shot("mapping");
+            press(kCircle);
+            press(kCircle);
+            settle();
+            ui.preview_shots(false);
+            settle();
+            shot("shots");
+            press(kCircle);
+            settle();
+            /* The pop-ups with a keyboard or a list of their own. */
+            static porpoise::ui::App::RaState tour_ra;
+            ui.set_ra([] { return tour_ra; }, [](const std::string &, const std::string &) { return true; }, [] {});
+            ui.preview_glass(false, 0, false);
+            ui.preview_account(false, 0, 0, 0);
+            settle();
+            shot("account");
+            ui.preview_account(true, 0, 1, 2);
+            settle();
+            shot("account-typing");
+            press(kCircle, 3);
+            settle();
+            ui.preview_share(-1, 0, 0, false, "", true);
+            settle();
+            shot("share");
+            ui.preview_share(-1, 1, 0, true, "", true);
+            settle();
+            shot("share-typing");
+            press(kCircle, 3);
+            settle();
+            ui.preview_share(-1, 0, 0, false, "", true);
+            ui.preview_share_network({{"192.168.1.20", "LIVING-ROOM", true, false}, {"192.168.1.31", "", false, true}}, false, false, 0);
+            settle();
+            shot("share-find");
+            press(kCircle, 3);
+            settle();
+            ui.preview_code("Infinite Lives", "0421A3F0 60000000");
+            settle();
+            shot("code");
+            press(kCircle, 3);
+            settle();
+            for (int m = 0; m < 4; ++m)
+            {
+                ui.preview_system(m, 0);
+                settle();
+                shot("system" + std::to_string(m));
+                press(kCircle, 2);
+                settle();
+            }
+            ui.set_update_progress(2, 30ll << 20, 60ll << 20, "");
+            settle();
+            shot("updating");
+            ui.set_update_progress(0, 0, 0, "");
+            ui.restart_fresh();
+            settle();
+            press(kSquare);
+            settle();
+            press(kDown);
+            press(kCross);
+            settle();
+            shot("states");
+            press(kCircle, 2);
+            settle();
+            ui.start_welcome(false);
+            settle();
+            settle();
+            shot("welcome");
+            ui.restart_fresh();
+            settle();
+            /* The game's own menu: both looks, each tab. */
+            static porpoise::Settings play;
+            play = settings;
+            Texture *frame = gfx.texture_file(covers + "/PRVW07.png");
+            for (int style = 0; style < 2; ++style)
+            {
+                settings.ingame_menu = play.ingame_menu = style;
+                ui.open_game_menu(&lib.games()[3], &play);
+                for (int tab = 0; tab < (style == 0 ? 6 : 3); ++tab)
+                {
+                    for (int i = 0; i < 60; ++i)
+                        ui.update_game_menu(none, 0.016);
+                    render((n + "ingame" + std::to_string(style) + "-" + std::to_string(tab)).c_str(), [&] {
+                        gfx.background();
+                        if (frame)
+                            gfx.image(frame, 0, 0, 1920, 1080, rgba(0xFFFFFF));
+                        ui.draw_game_menu(12.0);
+                    });
+                    Input in;
+                    in.held = style == 0 ? kR1 : kRight;
+                    ui.update_game_menu(in, 0.016);
+                    ui.update_game_menu(none, 0.016);
+                }
+            }
+            settings.ingame_menu = 0;
+            ui.return_from_game();
+            settle();
+        }
+        return 0;
+    }
+
+    /* PV_PERF=<frames>: random presses through the menus of each theme, every frame's CPU time
+     * (drawing and updating) taken, and the slowest told: hitches a player would feel. */
+    if (const char *pf = getenv("PV_PERF"))
+    {
+        gfx.set_async_loads(true);
+        const int total = atoi(pf);
+        const auto ms_now = [] {
+            timespec ts;
+            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+            return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+        };
+        static const std::uint32_t kButtons[] = {1u << 0, 1u << 1, 1u << 2, 1u << 3, kCross, kCircle, kSquare, kTriangle, 1u << 8, kR1,
+                                                 1u << 1, 1u << 1, 1u << 3, 1u << 3, kCross, kCircle};
+        for (int theme : {int(porpoise::ui::ThemeId::Glass), int(porpoise::ui::ThemeId::Porpoise), int(porpoise::ui::ThemeId::Revolution),
+                          int(porpoise::ui::ThemeId::StarCube), int(porpoise::ui::ThemeId::Midnight), int(porpoise::ui::ThemeId::Paper)})
+        {
+            settings.ui_theme = theme;
+            ui.restart_fresh();
+            unsigned seed = 4242u + unsigned(theme) * 131u;
+            const auto rnd = [&] { return seed = seed * 1664525u + 1013904223u, seed >> 8; };
+            struct Slow
+            {
+                double ms;
+                int frame;
+                std::uint32_t last;
+            };
+            std::vector<Slow> all;
+            std::uint32_t last = 0;
+            for (int f = 0; f < total; ++f)
+            {
+                Input in;
+                if (rnd() % 12 == 0)
+                    last = in.held = kButtons[rnd() % (sizeof kButtons / sizeof kButtons[0])];
+                const double from = ms_now();
+                gfx.begin(0, float(W), float(H), 12.0f + f * 0.016f, 0.0f, false);
+                ui.draw(12.0 + f * 0.016);
+                ui.update(in, 0.016);
+                all.push_back({ms_now() - from, f, last});
+                settings.ui_theme = theme; /* (a press may have changed it) */
+                usleep(300);
+            }
+            std::vector<Slow> by = all;
+            std::sort(by.begin(), by.end(), [](const Slow &x, const Slow &y) { return x.ms > y.ms; });
+            double sum = 0;
+            for (const Slow &x : all)
+                sum += x.ms;
+            std::printf("perf: theme %d: average %.3f ms, 99%% under %.2f ms, over 4 ms: %d; slowest:", theme, sum / total,
+                        by[total / 100].ms, int(std::count_if(by.begin(), by.end(), [](const Slow &x) { return x.ms > 4; })));
+            for (int i = 0; i < 8; ++i)
+                std::printf(" %.1f@%d(%x)", by[i].ms, by[i].frame, by[i].last);
+            std::printf("\n");
+            static porpoise::Settings play;
+            play = settings;
+            for (int style = 0; style < 2; ++style)
+            {
+                settings.ingame_menu = play.ingame_menu = style;
+                const double from = ms_now();
+                ui.open_game_menu(&lib.games()[3], &play);
+                const double opened = ms_now();
+                double worst = 0, spent = 0;
+                for (int f = 0; f < 200; ++f)
+                {
+                    Input in;
+                    if (f > 40 && rnd() % 8 == 0)
+                        in.held = kButtons[rnd() % 4];
+                    const double a = ms_now();
+                    gfx.begin(0, float(W), float(H), 12.0f, 0.0f, false);
+                    ui.draw_game_menu(12.0 + f * 0.016);
+                    ui.update_game_menu(in, 0.016);
+                    const double b = ms_now() - a;
+                    worst = std::max(worst, b);
+                    spent += b;
+                }
+                std::printf("perf:   in-game menu %d: opening %.1f ms, then average %.3f, worst %.1f ms\n", style, opened - from,
+                            spent / 200, worst);
+            }
+            settings.ingame_menu = 0;
+        }
+        return 0;
+    }
+
     /* PV_GUIDE=<theme>: How to Hold It in that look, every controller. */
     if (const char *gd = getenv("PV_GUIDE"))
     {
@@ -1446,6 +2836,18 @@ int main(int argc, char **argv)
                 settings.ui_mode = atoi(mode); /* 0 dark, 1 OLED, 2 light */
             if (const char *theme = getenv("PV_HUB_THEME"))
                 settings.ui_theme = atoi(theme);
+            if (const char *lang = getenv("PV_HUB_LANG")) /* as PV_TOUR_LANG */
+            {
+                settings.ui_language = atoi(lang);
+                porpoise::ui::apply_language(settings.ui_language);
+                for (int k = 0; k < 40 || (gfx.theme_fonts_busy() && k < 4000); ++k)
+                {
+                    settle();
+                    usleep(2000);
+                }
+            }
+            if (settings.ui_theme == 14)
+                ui.preview_starcube(3, true); /* (its pages are on the cube's faces) */
             /* The Controller Hub: name, move, controller, view, open, focus, sub. */
             struct Hub
             {
@@ -1453,15 +2855,18 @@ int main(int argc, char **argv)
                 bool move;
                 int controller, view, open, focus, sub;
             } hubs[] = {
-                {"hub-front-move", true, 0, 0, -1, 3, 0},      {"hub-front-ds", false, 0, 0, -1, 1, 0},
+                {"hub-front-ds", false, 0, 0, -1, 1, 0},       {"hub-front-move", true, 0, 0, -1, 1, 0},
+                {"hub-as-ds", false, 0, 0, -1, 2, 0},          {"hub-as-classic", false, 2, 0, -1, 2, 0},
+                {"hub-do-cal", false, 0, 0, -1, 20, 0},        {"hub-do-buttons", false, 0, 0, -1, 21, 0},
+                {"hub-do-feel", false, 0, 0, -1, 22, 0},       {"hub-do-move", true, 0, 0, -1, 23, 0},
+                {"hub-front-gc", false, 5, 0, -1, 20, 0},      {"hub-front-side", false, 3, 0, -1, 20, 0},
+                {"hub-players", false, 0, 0, -1, 5, 0},
                 {"hub-all-move", true, 0, 1, -1, 100, 0},      {"hub-hold-move", true, 0, 1, 0, 100, 0},
-                {"hub-buttons-move", true, 0, 1, 1, 101, 0},  {"hub-buttons-ds", false, 0, 1, 1, 1004, 0},
-                {"hub-buttons-ds-remote", false, 1, 1, 1, 101, 0},
-                {"hub-pointer-move", true, 0, 1, 2, 1008, 0}, {"hub-pointer-ds", false, 0, 1, 2, 1007, 0},
+                {"hub-buttons-move", true, 0, 1, 1, 101, 0},   {"hub-buttons-ds", false, 0, 1, 1, 1004, 0},
+                {"hub-pointer-move", true, 0, 1, 2, 1008, 0},  {"hub-pointer-ds", false, 0, 1, 2, 1007, 0},
                 {"hub-ball", true, 0, 1, 3, 1012, 1},          {"hub-motion-move", true, 0, 1, 4, 1013, 0},
-                {"hub-motion-ds", false, 0, 1, 4, 1015, 0},    {"hub-other", false, 3, 1, 5, 1019, 0},
-                {"hub-sensor", true, 0, 1, 6, 106, 0},         {"hub-saved", true, 0, 1, 7, 1024, 0},
-                {"hub-hold-two", false, 4, 1, 0, 1000, 0},     {"hub-front-gc", false, 5, 0, -1, 3, 1},
+                {"hub-motion-ds", false, 0, 1, 4, 1015, 0},    {"hub-saved", true, 0, 1, 5, 105, 0},
+                {"hub-hold-two", false, 4, 1, 0, 1000, 0},
             };
             if (!strcmp(only, "players"))
             {
@@ -1487,38 +2892,70 @@ int main(int argc, char **argv)
             }
             if (!strcmp(only, "walk"))
             {
-                /* The D-pad through it: the tiles, All settings, a section, a value, back. */
-                const std::uint32_t kUp = 1u << 0, kLeft = 1u << 2;
-                ui.preview_ctl_hub(false, 0, 0, -1, 1, 0);
+                /* The D-pad through it: where each press should leave it. Stops at the first that
+                 * doesn't. */
+                const std::uint32_t kUp = 1u << 0, kLeft = 1u << 2, kL1 = 1u << 8;
+                ui.preview_hub_open();
                 settle();
-                press(kDown, 2);
-                press(kRight, 1);
-                settle();
-                render("hub-walk-1-tile", [&] { ui.draw(12.0); });
-                press(kDown);
-                press(kCross);
-                settle();
-                render("hub-walk-2-all", [&] { ui.draw(12.0); });
-                press(kDown, 2); /* to Pointer's head */
-                press(kCross);
-                press(kDown, 2); /* Aim with, Speed */
+                int step = 0, wrong = 0;
+                const auto expect = [&](const char *did, std::uint32_t button, const std::string &want) {
+                    if (button)
+                        press(button);
+                    const std::string is = ui.preview_hub_state();
+                    const bool ok = is == want;
+                    wrong += ok ? 0 : 1;
+                    std::printf("hub walk %2d %-28s %s%s%s\n", ++step, did, is.c_str(), ok ? "" : "   WANTED ", ok ? "" : want.c_str());
+                    render(("hub-walk-" + std::to_string(step)).c_str(), [&] { ui.draw(12.0); });
+                };
+                expect("opened", 0, "player 1 view 0 focus 1 tile -1 device 0 as 0");
+                expect("right: only moves", kRight, "player 1 view 0 focus 1 tile 1 device 0 as 0");
+                expect("right", kRight, "player 1 view 0 focus 1 tile 2 device 0 as 0");
+                expect("back left", kLeft, "player 1 view 0 focus 1 tile 1 device 0 as 0");
+                expect("Cross: the Move", kCross, "player 1 view 0 focus 1 tile -1 device 1 as 0");
+                expect("Cross again: next row", kCross, "player 1 view 0 focus 2 tile -1 device 1 as 0");
+                expect("right", kRight, "player 1 view 0 focus 2 tile 1 device 1 as 0");
+                expect("right", kRight, "player 1 view 0 focus 2 tile 2 device 1 as 0");
+                expect("Cross: the Remote alone", kCross, "player 1 view 0 focus 2 tile -1 device 1 as 2");
+                expect("up", kUp, "player 1 view 0 focus 1 tile -1 device 1 as 2");
+                expect("left", kLeft, "player 1 view 0 focus 1 tile 0 device 1 as 2");
+                expect("Cross: the DualSense", kCross, "player 1 view 0 focus 1 tile -1 device 0 as 2");
+                expect("right", kRight, "player 1 view 0 focus 1 tile 1 device 0 as 2");
+                expect("right", kRight, "player 1 view 0 focus 1 tile 2 device 0 as 2");
+                expect("Cross: real Wii Remotes", kCross, "player 1 view 0 focus 1 tile -1 device 2 as -1");
+                expect("down: their steps", kDown, "player 1 view 0 focus 20 tile -1 device 2 as -1");
+                expect("Cross: the page", kCross, "player 1 view 0 focus 20 tile -1 device 2 as -1");
+                expect("Circle: the hub again", kCircle, "player 1 view 0 focus 20 tile -1 device 2 as -1");
+                expect("up", kUp, "player 1 view 0 focus 1 tile -1 device 2 as -1");
+                expect("left", kLeft, "player 1 view 0 focus 1 tile 1 device 2 as -1");
+                expect("left", kLeft, "player 1 view 0 focus 1 tile 0 device 2 as -1");
+                expect("Cross: the DualSense", kCross, "player 1 view 0 focus 1 tile -1 device 0 as 2");
+                expect("down", kDown, "player 1 view 0 focus 2 tile -1 device 0 as 2");
                 press(kRight, 2);
+                expect("right: Classic", 0, "player 1 view 0 focus 2 tile 4 device 0 as 2");
+                expect("Cross", kCross, "player 1 view 0 focus 2 tile -1 device 0 as 4");
+                expect("down", kDown, "player 1 view 0 focus 20 tile -1 device 0 as 4");
+                press(kDown, 3);
+                expect("down: All Settings", 0, "player 1 view 0 focus 23 tile -1 device 0 as 4");
+                expect("Cross", kCross, "player 1 view 1 focus 100 tile -1 device 0 as 4");
+                expect("Circle: back on it", kCircle, "player 1 view 0 focus 23 tile -1 device 0 as 4");
+                press(kUp, 5);
+                expect("up: the players", 0, "player 1 view 0 focus 1 tile -1 device 0 as 4");
+                expect("up", kUp, "player 1 view 0 focus 5 tile -1 device 0 as 4");
+                expect("right: player 2", kRight, "player 2 view 0 focus 5 tile 0 device 0 as 4");
+                expect("down", kDown, "player 2 view 0 focus 5 tile 0 device 0 as 4");
+                expect("right", kRight, "player 2 view 0 focus 5 tile 1 device 0 as 4");
+                expect("R1: player 3", kR1, "player 3 view 0 focus 1 tile 0 device 0 as 4");
+                expect("L1", kL1, "player 2 view 0 focus 1 tile 0 device 0 as 4");
+                expect("L1: player 1", kL1, "player 1 view 0 focus 1 tile -1 device 0 as 4");
+                expect("right", kRight, "player 1 view 0 focus 1 tile 1 device 0 as 4");
+                press(kRight, 2);
+                expect("Cross: the phone", kCross, "player 1 view 0 focus 1 tile -1 device 3 as 0");
+                press(kCircle); /* (its code) */
                 settle();
-                render("hub-walk-3-speed", [&] { ui.draw(12.0); });
-                press(kDown, 6);
-                settle();
-                render("hub-walk-4-down", [&] { ui.draw(12.0); });
-                press(kUp, 12);
-                press(kLeft);
-                settle();
-                render("hub-walk-5-main", [&] { ui.draw(12.0); });
-                press(kCircle);
-                settle();
-                render("hub-walk-6-back", [&] { ui.draw(12.0); });
-                press(kCircle);
-                settle();
-                render("hub-walk-7-closed", [&] { ui.draw(12.0); });
-                return 0;
+                expect("the code closed", 0, "player 1 view 0 focus 1 tile -1 device 3 as 0");
+                expect("Circle: closed", kCircle, "player 1 view 0 focus 1 tile -1 device 3 as 0 closed");
+                std::printf("hub walk: %s\n", wrong ? "WRONG" : "PASS");
+                return wrong ? 1 : 0;
             }
             for (const Hub &h : hubs)
             {

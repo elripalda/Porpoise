@@ -12,6 +12,7 @@
 #include "porpoise_paths.hpp"
 #include "porpoise_debuglog.hpp"
 #include "porpoise_core.hpp"
+#include "porpoise_notify.hpp"
 #include "porpoise_atomic.hpp"
 #ifdef PORPOISE_DESKTOP
 #include "porpoise_platform.hpp"
@@ -37,6 +38,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 #include <ctime>
 #include <dirent.h>
 #include <fstream>
@@ -121,6 +123,8 @@ struct Host
     int fast_forward = 1;  /* frames run per frame shown */
     std::string pending_state; /* a save state to load once the game shows its first pictures */
     unsigned frames_with_picture = 0;
+    std::string loading_marker; /* 5.5: beside a state being loaded at the start, gone once the game ran on from it */
+    unsigned loading_frames = 0;
     bool running = false;  /* a game is loaded: save states are possible */
     float strength = 0.6f; /* its strength, 0..1 */
     bool have_frame = false;
@@ -1361,6 +1365,36 @@ bool load_core()
     return ok;
 }
 
+/* 5.5: the recording core only (a core built to count what runs, for tuning the
+ * next one): its counts so far, to /data/porpoise/tuning. An ordinary core has
+ * no such thing, and nothing happens. */
+void save_recording(bool done)
+{
+    static std::string path;
+    static long long next = 0;
+    using WriteFn = int (*)(const char *);
+    const auto write = h.library ? reinterpret_cast<WriteFn>(ps5_core_dlsym(h.library, "porpoise_pgo_write")) : nullptr;
+    if (!write)
+        return;
+    const long long now = (long long)std::time(nullptr);
+    if (path.empty())
+    {
+        mkdir(PORPOISE_DATA "/tuning", 0777);
+        path = PORPOISE_DATA "/tuning/" + std::to_string(now) + ".profraw";
+        next = now + 120;
+    }
+    if (!done && now < next)
+        return;
+    next = now + 120;
+    const int kb = write(path.c_str());
+    ps5::debug::mark_value("core: recording saved, KB", kb);
+    if (done)
+    {
+        porpoise::notify::plain(kb > 0 ? "Porpoise: recording saved" : "Porpoise: the recording couldn't be saved");
+        path.clear();
+    }
+}
+
 /* The core is unmapped after each game (once its threads have ended), so the
  * next game starts with Dolphin's state fresh. */
 void unload_core()
@@ -1464,6 +1498,34 @@ void set_fast_forward(int factor)
     h.fast_forward = std::clamp(factor, 1, 8);
 }
 
+namespace
+{
+/* 5.5: at the end of every state Porpoise writes: which Dolphin wrote it (State.cpp's
+ * STATE_VERSION; tools/build-porpoise.sh checks it's the core's). The states themselves don't say,
+ * and one from another version loads half-way and takes the game with it. One without this is from
+ * 5.1 or older, or a 5.5 alpha: read as it is (their layouts match). */
+struct StateTag
+{
+    char mark[8];
+    std::uint32_t dolphin, spare;
+};
+constexpr char kStateMark[8] = {'P', 'O', 'R', 'P', 'S', 'T', 'A', 'T'};
+constexpr std::uint32_t kDolphinState = 193;
+bool g_start_state_failed = false;
+
+void drop_loading_marker()
+{
+    if (!h.loading_marker.empty())
+        std::remove(h.loading_marker.c_str());
+    h.loading_marker.clear();
+}
+} // namespace
+
+bool take_start_state_failed()
+{
+    return std::exchange(g_start_state_failed, false);
+}
+
 bool serialize(std::vector<unsigned char> &data)
 {
     if (!h.running || !h.api.serialize_size || !h.api.serialize)
@@ -1489,6 +1551,14 @@ bool serialize(std::vector<unsigned char> &data)
     ps5::debug::mark(line);
     if (!ok)
         ps5::debug::mark("core: the game would not save its state");
+    else
+    {
+        StateTag tag{};
+        std::memcpy(tag.mark, kStateMark, sizeof tag.mark);
+        tag.dolphin = kDolphinState;
+        const auto *bytes = reinterpret_cast<const unsigned char *>(&tag);
+        data.insert(data.end(), bytes, bytes + sizeof tag);
+    }
     return ok;
 }
 
@@ -1516,6 +1586,19 @@ bool load_state(const char *path)
     std::vector<unsigned char> data;
     if (!read_whole_file(path, data) || data.empty())
         return false;
+    if (StateTag tag; data.size() > sizeof tag)
+    {
+        std::memcpy(&tag, data.data() + data.size() - sizeof tag, sizeof tag);
+        if (std::memcmp(tag.mark, kStateMark, sizeof tag.mark) == 0)
+        {
+            if (tag.dolphin != kDolphinState)
+            {
+                ps5::debug::mark_value("core: the state is another Dolphin's; its version", tag.dolphin);
+                return false;
+            }
+            data.resize(data.size() - sizeof tag);
+        }
+    }
     const bool ok = h.api.unserialize(data.data(), data.size());
     ps5::debug::mark(ok ? "core: state loaded" : "core: the game would not take the state");
     porpoise::audio::flush();
@@ -1907,8 +1990,33 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
     if (hooks.device_ready)
         hooks.device_ready(hooks.user);
     status("Preparing graphics");
+    /* 5.5: how far the shaders are, as they're built (the first time a game starts: they're kept after). */
+    using SetPrepare = void (*)(void (*)(void *, unsigned, unsigned), void *);
+    const auto set_prepare = reinterpret_cast<SetPrepare>(ps5_core_dlsym(h.library, "porpoise_set_prepare_progress"));
+    struct Preparing
+    {
+        const Hooks *hooks;
+        std::chrono::steady_clock::time_point from, last;
+    } preparing{&hooks, std::chrono::steady_clock::now(), {}};
+    if (set_prepare && hooks.progress)
+        set_prepare(
+            [](void *user, unsigned done, unsigned total) {
+                Preparing &p = *static_cast<Preparing *>(user);
+                const auto now = std::chrono::steady_clock::now();
+                /* (not for a moment's work; and drawing doesn't slow it down) */
+                if (total == 0 || now - p.from < std::chrono::milliseconds(400) || now - p.last < std::chrono::milliseconds(33))
+                    return;
+                p.last = now;
+                p.hooks->progress("Preparing graphics", done, total, p.hooks->user);
+            },
+            &preparing);
     if (h.hw.context_reset)
         h.hw.context_reset();
+    if (set_prepare)
+        set_prepare(nullptr, nullptr);
+    ps5::debug::mark_value("core: graphics prepared, ms",
+                           (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - preparing.from).count());
     ps5::debug::mark("core: context_reset done; running");
     /* Only now, with no early way out left before the game runs: the thread
      * must stop before the core goes (it does, after the loop). */
@@ -1957,6 +2065,8 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
         int single_core;
     };
     using Perf2Fn = unsigned (*)(Perf2 *, unsigned);
+    /* 5.5: the shaders made since the last time, kept on the disk while the game is paused anyway. */
+    const auto save_shaders = reinterpret_cast<void (*)()>(ps5_core_dlsym(h.library, "porpoise_save_shaders"));
     const auto perf_take2 = reinterpret_cast<Perf2Fn>(ps5_core_dlsym(h.library, "porpoise_perf_take2"));
     if (perf_take2)
         perf_take2(nullptr, 0); /* from now */
@@ -2042,6 +2152,14 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
     int jit_frames = 0, jit_described = 0; /* Performance report: the hot code, told now and then */
     Exit exit = Exit::Home;
     bool paused = false, combo_was = false;
+    double menu_rate = 0; /* the paused menu's frames a second; 0: as the game's */
+    auto back_to_game = [&] {
+        if (menu_rate > 0)
+            pacer.start(paced_hz, "game");
+        else
+            pacer.resync();
+        menu_rate = 0;
+    };
     /* 5.0: Dynamic Resolution. Every half second, the game's speed. Slow
      * (under 93%) for three seconds: a notch down, and four seconds later a
      * look at whether it helped. If not, the GPU wasn't what held it back:
@@ -2190,18 +2308,25 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
         /* Options + touch pad, or a real Wii Remote's HOME held: the in-game
          * menu, which pauses the game. */
         const bool combo = pad.ps_menu_combo || porpoise::usbhid::take_home_hold() || porpoise::ns2gc::take_home_press();
-        const bool combo_pressed = combo && !combo_was;
+        const bool wanted = hooks.wants_menu && hooks.wants_menu(hooks.user) && !paused;
+        const bool combo_pressed = (combo && !combo_was) || wanted;
         combo_was = combo;
         if (h.hold_input && pad.buttons == 0)
             h.hold_input = false;
         if (!paused && combo_pressed && hooks.paused)
         {
             paused = true;
+            /* 5.5: the menu at the TV's own rate (as the launcher's), not the game's: a 50 Hz game's
+             * ran at 50, and a 120 Hz TV got 60. Not while frame generation keeps VRR's clock. */
+            if (porpoise::vk::virtual_vblank_hz() <= 0)
+                pacer.start(menu_rate = porpoise::pacer::menu_hz(), "the game's menu");
             porpoise::framegen::paused();
             porpoise::audio::set_pull_paused(true);
             porpoise::audio::flush();
             if (hooks.opened)
                 hooks.opened(hooks.user);
+            if (save_shaders)
+                save_shaders();
             ps5::debug::mark("core: paused (menu)");
         }
 #ifdef PORPOISE_DESKTOP
@@ -2227,7 +2352,7 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
                 porpoise::audio::set_pull_paused(false);
                 paused = false;
                 h.hold_input = true;
-                pacer.resync();
+                back_to_game();
                 ps5::debug::mark("core: started over");
                 continue;
             }
@@ -2249,7 +2374,9 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
                                           ? (*playback.disc_resume_paths)[disc - 1].c_str()
                                           : nullptr;
                 }
-                const bool keep_resume = resume_here && h.have_frame;
+                /* (left before the state chosen for the start had loaded: what's on disk is still where
+                 * the player was, and this is only the game's boot) */
+                const bool keep_resume = resume_here && h.have_frame && h.pending_state.empty();
                 if (!resume_here && playback.resume_path && h.have_frame)
                 {
                     /* Left with a disc in that has no resume file of its own
@@ -2264,7 +2391,7 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
                 if (hooks.leaving)
                 {
                     porpoise::audio::flush();
-                    constexpr int kFadeFrames = 22;
+                    const int kFadeFrames = menu_rate > 0 ? int(std::lround(menu_rate * 0.367)) : 22;
                     for (int frame = 1; frame <= kFadeFrames; ++frame)
                     {
                         hooks.leaving(float(frame) / kFadeFrames, hooks.user);
@@ -2345,6 +2472,7 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
             if (answer == kMenuResume)
             {
                 paused = false;
+                back_to_game();
                 porpoise::audio::set_pull_paused(false);
                 h.hold_input = true;
                 ps5::debug::mark("core: resumed");
@@ -2406,6 +2534,8 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
         h.new_frame = false;
         for (int i = 0; i < runs; ++i)
             h.api.run();
+        if (h.frame_number % 600 == 0)
+            save_recording(false);
         {
             const long long run_ns = monotonic_ns() - run_start;
             window_run_ns += run_ns;
@@ -2418,9 +2548,33 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
         {
             const std::string path = h.pending_state;
             h.pending_state.clear();
-            if (!load_state(path.c_str()) && h.log)
-                std::fprintf(h.log, "[porpoise] could not load %s\n", path.c_str());
+            /* The game going down with it is known at the next start by this file. */
+            h.loading_marker = path + ".loading";
+            h.loading_frames = 0;
+            int times = 0;
+            if (std::FILE *f = std::fopen(h.loading_marker.c_str(), "r"))
+            {
+                if (std::fscanf(f, "%d", &times) != 1)
+                    times = 0;
+                std::fclose(f);
+            }
+            if (std::FILE *f = std::fopen(h.loading_marker.c_str(), "w"))
+            {
+                std::fprintf(f, "%d\n", times + 1);
+                std::fclose(f);
+            }
+            if (!load_state(path.c_str()))
+            {
+                if (h.log)
+                    std::fprintf(h.log, "[porpoise] could not load %s\n", path.c_str());
+                /* Whatever it got to is undone: a clean boot, not a game half in another place. */
+                g_start_state_failed = true;
+                drop_loading_marker();
+                h.api.reset();
+            }
         }
+        else if (!h.loading_marker.empty() && ++h.loading_frames > 180)
+            drop_loading_marker();
 
         /* Pulled, the core pushes no sound: two seconds of frames instead. */
         if (!rate_checked && (h.samples_in > 4096 || (pulling && frames > 120)))
@@ -2696,6 +2850,7 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
 
     h.running = false;
     h.fast_forward = 1;
+    drop_loading_marker(); /* (left, not died) */
     /* How long each part of closing takes, for the trace (closing felt slow). */
     long long close_at = monotonic_ns();
     auto close_step = [&](const char *what) {
@@ -2730,6 +2885,7 @@ Exit run_game(const char *game_path, const Paths &paths, const Hooks &hooks, con
     close_step("achievements");
     h.api.unload_game();
     close_step("Dolphin stopped the game");
+    save_recording(true);
     porpoise::ra::end_game();
     if (h.ports_real)
         dolphinbar_log("Porpoise: the game is unloaded, Dolphin closes (its Wii Remote threads end)");

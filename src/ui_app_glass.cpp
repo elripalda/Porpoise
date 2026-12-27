@@ -130,9 +130,13 @@ std::vector<App::GlassItem> App::glass_items()
     {
         const std::string name = section_name(i);
         items.push_back({5, i, tr(name), glass_section_value(name)});
+        if (name == "Controls" && ra_state_)
+        {
+            /* The account, and every game's achievements behind it. */
+            const RaState ra = ra_state_();
+            items.push_back({9, -1, "RetroAchievements", ra.signed_in ? ra.user : title_case(tr("Sign in"))});
+        }
     }
-    /* And the whole of Settings, from its list of tabs. */
-    items.push_back({7, -1, tr("Full Settings"), ""});
     return items;
 }
 
@@ -146,15 +150,13 @@ void App::glass_open_menu()
         build_settings(); /* the sections as they are now */
     gl_menu_ = true;
     const std::vector<GlassItem> items = glass_items();
-    /* Settings' first tab (Games) to begin with: where people go first. */
+    /* Always from its top, on Settings' first tab (Games): where people go first. */
+    gl_first_to_ = gl_menu_first_ = 0;
     gl_row_ = 1;
-    for (int i = int(items.size()) - 1; i >= 0; --i)
+    for (int i = 0; i < int(items.size()); ++i)
         if (items[std::size_t(i)].kind == 5 && items[std::size_t(i)].section == 0)
             gl_row_ = i;
-    for (int i = 0; i < int(items.size()); ++i)
-        if ((tab_ == Tab::MemoryCards && items[std::size_t(i)].kind == 3) ||
-            (tab_ == Tab::Settings && items[std::size_t(i)].kind == 5 && items[std::size_t(i)].section == rail_))
-            gl_row_ = i;
+    gl_hi_ = float(gl_row_);
     sfx(Sound::DetailsFlip);
 }
 
@@ -271,15 +273,6 @@ void App::glass_tick(double dt)
         gl_turn_idle_ = 0;
     }
 
-    /* A game's achievements' list: in and out, and its scroll. */
-    if (screen_ != Screen::Details && screen_ != Screen::Achievements)
-        gl_ach_ = false;
-    gl_ach_k_ = calm ? (gl_ach_ ? 1.0f : 0.0f) : smooth(gl_ach_k_, gl_ach_ ? 1.0f : 0.0f, dt, 9.0f);
-    {
-        const float target = std::max(0.0f, float(gl_ach_row_) - 3.0f);
-        gl_ach_first_to_ = target;
-        gl_ach_first_ = calm ? target : smooth(gl_ach_first_, target, dt, 12.0f);
-    }
     /* What glides: the filter's line, the menu's highlight and scroll. */
     if (gl_line_tx_ >= 0 && gl_line_x_ >= 0)
     {
@@ -469,39 +462,11 @@ App::Action App::update_glass(bool left, bool right, bool up, bool down, double 
         return update_menu_rows(left, right, up, down);
     }
 
-    /* A game's page: down to its achievements' list, and around in it. */
+    /* A game's page: down (or Square) to its achievements (ui_app_achievements.cpp). */
     if (screen_ == Screen::Details && lib_->shown() > 0)
     {
         Game &game = games[std::size_t(std::clamp(selected_, 0, lib_->shown() - 1))];
         const AchievementSet &ach = details_achievements(game);
-        if (gl_ach_)
-        {
-            handled = true;
-            const int n = int(ach.list.size());
-            if (!ach.valid() || pressed(BtnCircle) || (up && gl_ach_row_ == 0))
-            {
-                gl_ach_ = false;
-                sfx(Sound::MenuScroll);
-                return Action::None;
-            }
-            if (up && gl_ach_row_ > 0)
-            {
-                --gl_ach_row_;
-                sfx(Sound::MenuScroll);
-            }
-            if (down && gl_ach_row_ + 1 < n)
-            {
-                ++gl_ach_row_;
-                sfx(Sound::MenuScroll);
-            }
-            /* (Cross opens nothing: everything is here already, Oct 24) */
-            if (pressed(BtnTriangle))
-            {
-                gl_ach_ = false;
-                glass_open_menu();
-            }
-            return Action::None;
-        }
         if (pressed(BtnOptions))
         {
             /* Options - start - plays it, straight in (update below). */
@@ -516,12 +481,10 @@ App::Action App::update_glass(bool left, bool right, bool up, bool down, double 
             handled = true;
             return Action::None;
         }
-        if (down && ach.valid())
+        /* (Square too, as in every other look) */
+        if ((down || (pressed(BtnSquare) && !(held_ & BtnL1))) && (ach.valid() || can_have_achievements(game)))
         {
-            gl_ach_ = true;
-            gl_ach_row_ = 0;
-            gl_ach_first_to_ = 0;
-            sfx(Sound::MenuScroll);
+            open_achievements(game);
             handled = true;
             return Action::None;
         }
@@ -546,17 +509,10 @@ App::Action App::update_glass(bool left, bool right, bool up, bool down, double 
         ((tab_ == Tab::Settings && on_rail_) || (tab_ == Tab::MemoryCards && mc_view() != 2)))
     {
         handled = true;
-        const int section = rail_;
-        const bool cards = tab_ == Tab::MemoryCards;
         set_tab(int(Tab::Library), -1);
         if (tab_ != Tab::Library)
             return Action::None; /* Apply or Discard first */
         glass_open_menu();
-        const std::vector<GlassItem> items = glass_items();
-        for (int i = 0; i < int(items.size()); ++i)
-            if ((cards && items[std::size_t(i)].kind == 3) ||
-                (!cards && items[std::size_t(i)].kind == 5 && items[std::size_t(i)].section == section))
-                gl_row_ = i;
         return Action::None;
     }
     /* L1 / R1 in the library: the filters along the top. */
@@ -978,11 +934,31 @@ void App::draw_glass_flow(double time, float alpha)
             x += (k < 0 ? -1.0f : 1.0f) * gl_part_ * 160.0f;
         }
         const float touch = i == selected_ ? 1.0f - std::min(a * 2.0f, 1.0f) : 0.0f;
+        /* Off to the side they stand one behind the other, all turned alike: only the strip past the
+         * nearer one shows, so only that is drawn (two thirds of each were hidden). */
+        box_from_ = -1e9f;
+        box_to_ = 1e9f;
+        if (a >= 2.0f && alpha >= 0.999f && gl_exit_ <= 0 && gl_part_ <= 0 && settings_->case_style == 0)
+        {
+            const float s = k < 0 ? -1.0f : 1.0f;
+            float nx, nw, nh, nyaw, nlit;
+            layout(k - s, nx, nw, nh, nyaw, nlit);
+            if (clamp01((1960 - nx) / 120.0f) * clamp01((nx + 40) / 120.0f) >= 0.999f && nw == w)
+            {
+                float edge = -1e9f; /* how far out the nearer one reaches */
+                for (float cx3 : {-nw * 0.5f, nw * 0.5f})
+                    for (float cz : {0.0f, nw * kCaseDepth})
+                        edge = std::max(edge, s * project(nx + shove, kMidY, cx3, 0, nyaw, cz).x);
+                (s > 0 ? box_from_ : box_to_) = s * (edge - 18.0f); /* (inside its rounded edge and thumb notch) */
+            }
+        }
         draw_box3d(games[std::size_t(i)], x + shove, kMidY + touch * gl_touch_y_ * 14.0f, w, h, w * kCaseDepth,
                    yaw + sway + touch * gl_touch_, fade * (1.0f - 0.5f * gl_exit_), a < 6.5f);
         if (screen_ == Screen::Main && gl_exit_ <= 0 && gl_part_ <= 0 && fade > 0.5f)
             mp_hit(x + shove - w * 0.5f, kMidY - h * 0.5f, w, h, kMpGame + i); /* (the Move's pointer) */
     }
+    box_from_ = -1e9f;
+    box_to_ = 1e9f;
     box_bright_ = 1;
     box_reflect_ = 0;
     box_white_wii_ = false;
@@ -1167,27 +1143,40 @@ void App::draw_glass_details(double time, float alpha)
     const float to_w = 372, to_h = to_w * 190.0f / 135.0f, to_x = 412, to_y = 500;
     const bool swiping = swipe_anim_ > 0 && swipe_from_ >= 0 && swipe_from_ < int(games.size());
     const float st = swiping ? ease_out(1.0f - swipe_anim_) : 1.0f;
-    const float cx = lerp(from_x, to_x, p) + (swiping ? float(swipe_dir_) * 560.0f * (1.0f - st) : 0.0f);
-    const float cy = lerp(from_y, to_y, p);
-    const float cw = lerp(from_w, to_w, p), chh = lerp(from_h, to_h, p);
-    pool(g, cx + 40, cy + chh * 0.32f, 700, 300,
+    float cx = lerp(from_x, to_x, p) + (swiping ? float(swipe_dir_) * 560.0f * (1.0f - st) : 0.0f);
+    float cy = lerp(from_y, to_y, p);
+    float cw = lerp(from_w, to_w, p), chh = lerp(from_h, to_h, p);
+    const float up = ach_case_ == 2 ? ach_k_ : 0.0f;
+    if (up > 0)
+    {
+        /* Its achievements: the case goes up beside their title. */
+        const AchLook l = ach_look();
+        cx = lerp(cx, l.x + 42, up);
+        cy = lerp(cy, l.y + 44, up);
+        cw = lerp(cw, 66, up);
+        chh = lerp(chh, 92, up);
+    }
+    if (ach_case_ != 1)
+        pool(g, cx + 40, cy + chh * 0.32f, 700, 300,
          Color{gl_amb_[0], gl_amb_[1], gl_amb_[2],
-               (settings_->ui_mode == 2 ? 0.12f : settings_->ui_mode == 1 ? 0.0f : 0.28f) * alpha});
+               (settings_->ui_mode == 2 ? 0.12f : settings_->ui_mode == 1 ? 0.0f : 0.28f) * alpha * (1.0f - up)});
     box_white_wii_ = true;
-    box_reflect_ = settings_->ui_mode == 2 ? 0.27f : 0.18f;
-    if (swiping)
+    box_reflect_ = (settings_->ui_mode == 2 ? 0.27f : 0.18f) * std::max(0.0f, 1.0f - up * 2.5f);
+    if (swiping && ach_case_ != 2)
     {
         Game &old = games[std::size_t(swipe_from_)];
         draw_box3d(old, to_x - float(swipe_dir_) * 560.0f * st, to_y, to_w, to_h, to_w * kCaseDepth, -float(swipe_dir_) * 0.9f * st,
                    (1.0f - st) * alpha);
     }
     /* At rest it's turned a little, so you see it's a case. */
-    if (gl_exit_ <= 0) /* (Play: it flips over into the launch screen) */
+    if (gl_exit_ <= 0 && ach_case_ != 1) /* (Play: it flips over into the launch screen) */
         draw_box3d(game, cx, cy, cw, chh, cw * kCaseDepth,
-                   box_yaw_ + 0.16f * p + (rows ? 0.0f : 0.30f * (1.0f - p)) /* (from, and back to, the row's rest) */,
+                   box_yaw_ * (1.0f - up) + 0.16f * p + (rows ? 0.0f : 0.30f * (1.0f - p)) /* (from, and back to, the row's rest) */,
                    (swiping ? st : 1.0f) * alpha);
     box_reflect_ = 0;
     box_white_wii_ = false;
+    if (ach_case_ == 2)
+        return;
 
     /* What's known about it, coming in from the right after the case. */
     const float in = calm      ? 1.0f
@@ -1195,12 +1184,6 @@ void App::draw_glass_details(double time, float alpha)
                                : ease_out(clamp01((1.0f - flip_anim_ - 0.20f) / 0.80f));
     const float a = in * alpha * (swiping ? 0.2f + 0.8f * st : 1.0f) * (1.0f - gl_exit_);
     const float px = 800 + (1.0f - in) * 90.0f + gl_exit_ * 260.0f, pw = 1060;
-    /* Down from the buttons: the page slides up and the achievements' list
-     * comes in under it (gl_ach_k_). */
-    /* (It goes all the way up and the list follows it, a screen below: the
-     * two never overlap - halfway, they ran into each other.) */
-    const float sk = gl_ach_k_, off = -sk * 1080.0f, keep = 1.0f - 0.5f * sk;
-    g.set_layer(0, off, keep);
     {
         /* The disc, top right, turning slowly. */
         /* A GameCube disc is the smaller one, as it is in your hand. */
@@ -1208,7 +1191,7 @@ void App::draw_glass_details(double time, float alpha)
         const float spin = calm ? 0.0f : float(time) * 0.7f;
         const float dcx = 1860 - full * 0.5f + (1.0f - in) * 90.0f, dcy = 274; /* clear of the island */
         if (a > 0.01f)
-            draw_disc(&game, dcx, dcy, d, spin, 0.0f, a, false);
+            draw_disc(&game, dcx, dcy, d, spin, 0.0f, a);
     }
     float y = 196;
     {
@@ -1285,6 +1268,8 @@ void App::draw_glass_details(double time, float alpha)
         mine.push_back({tr("Play Time"), game.play_seconds >= 60 ? play_time_text(game.play_seconds) : tr("None yet")});
         if (details_states_ > 0)
             mine.push_back({tr("Save States"), plural(details_states_, "1 saved", "{n} saved")});
+        if (!game.file.empty())
+            mine.push_back({tr("File"), game.file}); /* 5.5 (#53) */
         if (!game.developer.empty())
             about.push_back({tr("Developer"), game.developer});
         if (!game.publisher.empty() && game.publisher != game.developer)
@@ -1350,7 +1335,7 @@ void App::draw_glass_details(double time, float alpha)
         const float bs = 58, bg = 12;
         const int fits = int((pw + bg) / (bs + bg));
         float bx = px;
-        g.set_layer(0, off, a * keep);
+        g.set_layer(0, 0, a);
         for (int i = 0; i < std::min(fits, int(list.size())); ++i)
         {
             const Achievement &x = *list[std::size_t(i)];
@@ -1358,66 +1343,16 @@ void App::draw_glass_details(double time, float alpha)
                        bar_y + 24, bs);
             bx += bs + bg;
         }
-        g.set_layer(0, off, keep);
-        if (sk < 0.5f && !list.empty())
+        g.set_layer();
+        if (!list.empty())
         {
             /* More below: a small arrow under the badges, nodding down. */
             const float bob = calm ? 0.0f : 3.0f * std::sin(float(time) * 2.6f);
-            g.glyph(Glyph::Arrow, px + pw * 0.5f, bar_y + 24 + bs + 24 + bob, 15, ink(0.50f * a * (1.0f - 2.0f * sk)),
+            g.glyph(Glyph::Arrow, px + pw * 0.5f, bar_y + 24 + bs + 24 + bob, 15, ink(0.50f * a),
                     kPi);
         }
     }
     g.set_layer();
-
-    /* The list, when the page has slid up. */
-    if (sk > 0.01f && ach.valid())
-    {
-        const float list_dy = (1.0f - sk) * 1080.0f;
-        g.set_layer(0, list_dy, std::min(1.0f, sk * 1.6f) * alpha);
-        const float lx = 800, lw = 1060, top = 170;
-        g.text_mid(Font::ExtraBold, ts(16), lx, top, ink(0.62f), Align::Left, tr("ACHIEVEMENTS"), 1.5f);
-        g.text_mid(Font::Bold, ts(19), lx + lw, top,
-                   ink(0.85f), Align::Right,
-                   trf("{done} of {total}", {{"done", std::to_string(ach.unlocked)}, {"total", std::to_string(ach.total)}}) +
-                       "  \xC2\xB7  " +
-                       trf("{n} of {all} points",
-                           {{"n", std::to_string(ach.points)}, {"all", std::to_string(ach.points_total)}}));
-        g.panel(lx, top + 20, lw, 6, ink(0.16f), 1, 3);
-        if (ach.total > 0 && ach.unlocked > 0)
-            g.panel(lx, top + 20, std::max(6.0f, lw * float(ach.unlocked) / float(ach.total)), 6, ink(0.92f), 1, 3);
-        const std::vector<const Achievement *> list = by_unlock(ach);
-        const int n = int(list.size());
-        const float rtop = top + 56, pitch = 86;
-        const int visible = int((1000 - rtop) / pitch);
-        const float first = gl_ach_first_;
-        const int mode = std::clamp(settings_->ui_mode, 0, 2);
-        for (int i = std::max(0, int(first) - 1); i < n && float(i) < first + float(visible) + 1; ++i)
-        {
-            const float ry = rtop + (float(i) - first) * pitch;
-            const float fa = clamp01(std::min((ry + 78 - rtop) / 40.0f, (rtop + float(visible) * pitch - ry) / 40.0f)) *
-                             clamp01((990.0f - (ry + list_dy + 78.0f)) / 50.0f); /* (clear of the buttons as it rises) */
-            if (fa <= 0.01f)
-                continue;
-            const Achievement &x = *list[std::size_t(i)];
-            const bool on = i == gl_ach_row_;
-            if (on)
-                select_glass(g, mode, lx - 18, ry, lw + 36, 78, 22, fa);
-            g.set_layer(0, list_dy, std::min(1.0f, sk * 1.6f) * alpha * fa);
-            draw_badge(x.unlocked || x.badge_locked_url.empty() ? x.badge_url : x.badge_locked_url, x.unlocked, lx,
-                       ry + 7, 64);
-            g.set_layer(0, list_dy, std::min(1.0f, sk * 1.6f) * alpha);
-            const std::string pts = trf("{n} points", {{"n", std::to_string(x.points)}});
-            const float pw2 = g.measure(Font::Bold, ts(19), pts);
-            g.text_mid(Font::Bold, ts(22), lx + 84, ry + 27, ink(fa), Align::Left,
-                       fit(g, Font::Bold, ts(22), x.title, lw - 84 - pw2 - 40));
-            g.text_mid(Font::Regular, ts(18), lx + 84, ry + 55, ink(0.70f * fa), Align::Left,
-                       fit(g, Font::Regular, ts(18), x.description, lw - 84 - 200));
-            g.text_mid(Font::Bold, ts(19), lx + lw, ry + 27, ink(0.85f * fa), Align::Right, pts);
-            g.text_mid(Font::SemiBold, ts(17), lx + lw, ry + 55, ink((x.unlocked ? 0.70f : 0.45f) * fa), Align::Right,
-                       x.unlocked ? short_ago(x.unlock_time) : (x.progress.empty() ? tr("Locked") : x.progress));
-        }
-        g.set_layer();
-    }
 }
 
 /* ---- the menu ---------------------------------------------------------------------------- */
@@ -1493,6 +1428,13 @@ std::string App::glass_section_value(const std::string &section) const
     return "";
 }
 
+/* Where Settings' help card starts, by its height: it grows down into the room under it, and up
+ * from its place only for the phone's code and Side Panels' picture. */
+static float help_top(float height)
+{
+    return 852.0f - std::max(0.0f, height - 148.0f) * (160.0f / 116.0f);
+}
+
 void App::draw_glass_menu(float alpha)
 {
     Gfx &g = *g_;
@@ -1506,11 +1448,6 @@ void App::draw_glass_menu(float alpha)
     gl_row_ = std::clamp(gl_row_, 0, std::max(0, n - 1));
 
     g.text_mid(Font::ExtraBold, ts(34), l, y + 72, ink(alpha), Align::Left, tr("Menu"));
-    {
-        const std::string close = title_case(tr("Close"));
-        const float cw = g.text_mid(Font::SemiBold, ts(18), r, y + 72, ink(0.82f * alpha), Align::Right, close);
-        g.glyph(Glyph::Triangle, r - cw - 20, y + 72, 30, ink(0.82f * alpha));
-    }
 
     /* What's connected, and the camera. */
     const porpoise::move::Status ms = porpoise::move::status();
@@ -1523,15 +1460,14 @@ void App::draw_glass_menu(float alpha)
         move = camera = ball = true;
         pads = 1;
     }
-    const float cy0 = y + 122, ch = 100, cw = (r - l - 14) * 0.5f;
-    for (int c = 0; c < 2; ++c)
+    /* 5.5: the camera has its card only when it's in use (off until it's turned on in Settings):
+     * without it, Controllers takes the whole row instead of leaving an empty card beside it. */
+    const int cards = settings_->ps3_eye || preview_kit() ? 2 : 1;
+    const float cy0 = y + 122, ch = 100, cw = cards == 2 ? (r - l - 14) * 0.5f : r - l;
+    for (int c = 0; c < cards; ++c)
     {
         const float cx = l + float(c) * (cw + 14);
-        /* The camera turned off in Settings: its place stays, empty. */
-        const bool no_camera = c == 1 && !settings_->ps3_eye && !preview_kit();
-        glass_pill(cx, cy0, cw, ch, 18, (no_camera ? 0.4f : 0.8f) * alpha);
-        if (no_camera)
-            continue;
+        glass_pill(cx, cy0, cw, ch, 18, 0.8f * alpha);
         g.text_mid(Font::ExtraBold, ts(13), cx + 20, cy0 + 28, ink(0.62f * alpha), Align::Left,
                    c == 0 ? tr("CONTROLLERS") : tr("CAMERA"), 1.5f);
         const float my = cy0 + 66;
@@ -1659,13 +1595,18 @@ void App::draw_glass_menu(float alpha)
     /* Its own buttons, along the bottom. */
     g.panel(l, y + h - 88, r - l, 1, ink(0.16f * alpha), 1, 0);
     float px = l;
-    for (const auto &p : {std::pair<Glyph, const char *>{Glyph::Cross, "Open"}, {Glyph::Circle, "Back"}})
+    const std::pair<Glyph, const char *> own[3] = {{Glyph::Cross, "Open"}, {Glyph::Circle, "Back"}, {Glyph::Triangle, "Settings"}};
+    float all = 0;
+    for (const auto &p : own)
+        all += 40 + g.measure(Font::Bold, ts(21), title_case(tr(p.second)));
+    const float room = std::clamp((r - l - all) * 0.5f, 10.0f, 28.0f); /* (closer together in the longer languages) */
+    for (const auto &p : own)
     {
         g.glyph(p.first, px + 16, y + h - 46, 32, ink(0.9f * alpha));
         px += 40;
         px += g.text_mid(Font::Bold, ts(21), px, y + h - 46, ink(0.9f * alpha), Align::Left,
-                         title_case(tr(p.second))) +
-              28;
+                         fit(g, Font::Bold, ts(21), title_case(tr(p.second)), r - px)) +
+              room;
     }
 }
 
@@ -1783,7 +1724,8 @@ void App::draw_glass_settings(float alpha)
         if (!rows_[std::size_t(i)].header && rows_[std::size_t(i)].section == current)
             section_rows.push_back(i);
     const float ry0 = py + 78, row_h = 68, rpitch = 76, sub_pitch = 50;
-    const float room = 8 * rpitch; /* down to the help */
+    /* Down to the help: less while its card stands tall (a code, a picture), so no row is cut by it. */
+    const float room = help_top(set_help_h_.at) - 18 - ry0;
     if (current == "Cheats and Patches" && !cheats_.empty())
     {
         g.set_layer(layer_dx_, 0, alpha);
@@ -1860,7 +1802,8 @@ void App::draw_glass_settings(float alpha)
             const int i = section_rows[k];
             const SettingRow &r = rows_[std::size_t(i)];
             const float iy = ry0 + at[k] - scroll;
-            const float alpha_row = fade_at(iy) * alpha;
+            /* (a heading goes with its first row: alone at the end of the list it named nothing) */
+            const float alpha_row = (r.subhead && k + 1 < at.size() ? std::min(fade_at(iy), fade_at(ry0 + at[k + 1] - scroll)) : fade_at(iy)) * alpha;
             if (alpha_row <= 0.01f)
                 continue;
             const float alpha = alpha_row; /* (this row's, faded at the edges) */
@@ -1987,7 +1930,8 @@ void App::draw_glass_settings(float alpha)
                                   rows_[std::size_t(settings_row_)].key == "discord");
     /* 5.1: Phone as Wii Remote, on: its page runs from now (not only once the
      * settings are applied), and the help grows to show a large code to it. */
-    const bool phone = !on_rail_ && rows_[std::size_t(settings_row_)].key == "phone_pointer" &&
+    const bool phone = !on_rail_ && !(dialog_.open && dialog_.kind == DialogKind::PhoneConnect) && /* (one code at a time) */
+                       rows_[std::size_t(settings_row_)].key == "phone_pointer" &&
                        phone_row_on(rows_[std::size_t(settings_row_)]);
     std::string phone_url;
     if (phone)
@@ -2004,9 +1948,16 @@ void App::draw_glass_settings(float alpha)
         phone_url = url;
     }
     const bool phone_code = phone && !phone_url.empty();
+    const bool panels_row = !on_rail_ && rows_[std::size_t(settings_row_)].key == "border"; /* 5.5: Side Panels, seen */
     /* (the card grows for the code, and back, instead of jumping) */
-    const float hh = this->glide(set_help_h_, phone_code ? 264.0f : 104.0f, 400.0f, 14), hy = 956 - hh;
-    glass_pill(px, hy, pw, hh, 22, (phone_code ? 1.0f : 0.75f) * alpha);
+    const bool tall = phone_code || panels_row;
+    /* 5.5: a long help is shown whole: the card grows down into the room under it. */
+    const HelpFit words = tall ? HelpFit{}
+                               : fit_help(g, Font::SemiBold, help, pw - 52 - (qr ? 130 : 0),
+                                          {{ts(22), 32, 2}, {ts(22), 30, 3}, {ts(20), 27, 4}, {ts(18), 23, 5}});
+    const float hh = this->glide(set_help_h_, tall ? 264.0f : std::max(104.0f, float(words.lines.size()) * words.step + 32), 400.0f, 14);
+    const float hy = help_top(hh);
+    glass_pill(px, hy, pw, hh, 22, (phone_code || panels_row ? 1.0f : 0.75f) * alpha);
     const bool code_in = phone_code && hh > 200.0f; /* (its code and address once there's room) */
     if (code_in)
     {
@@ -2018,13 +1969,19 @@ void App::draw_glass_settings(float alpha)
                    linked ? tr("Phone connected") : phone_url.substr(7));
     }
     {
-        const float tw = pw - 52 - (qr ? 130 : 0) - (code_in ? 270 : 0);
-        const auto lines = wrap(g, Font::SemiBold, ts(22), help, tw, code_in ? 5 : 2);
-        float ty = code_in ? hy + 40 : hy + hh * 0.5f - float(lines.size() - 1) * 16.0f;
+        const bool seen = panels_row && hh > 200.0f;
+        const float vh = 232, vw = vh * 16.0f / 9.0f;
+        if (seen)
+            draw_panels_preview(px + pw - 16 - vw, hy + 16, vw, vh, alpha * std::clamp((hh - 200.0f) / 64.0f, 0.0f, 1.0f));
+        const float tw = pw - 52 - (qr ? 130 : 0) - (code_in ? 270 : 0) - (seen ? vw + 40 : 0);
+        const bool beside = code_in || seen; /* (the code or the picture takes the right side) */
+        const std::vector<std::string> lines = beside || tall ? wrap(g, Font::SemiBold, ts(22), help, tw, beside ? 6 : 2) : words.lines;
+        const float size = tall ? ts(22) : words.size, step = tall ? 32.0f : words.step;
+        float ty = beside ? hy + 40 : hy + hh * 0.5f - float(lines.size() - 1) * step * 0.5f;
         for (const std::string &line : lines)
         {
-            g.text_mid(Font::SemiBold, ts(22), px + 26, ty, ink(0.85f * alpha), Align::Left, line);
-            ty += 32;
+            g.text_mid(Font::SemiBold, size, px + 26, ty, ink(0.85f * alpha), Align::Left, line);
+            ty += step;
         }
     }
     if (qr)
@@ -2045,22 +2002,10 @@ void App::draw_glass_settings(float alpha)
     else
     {
         const SettingRow &focus = rows_[std::size_t(settings_row_)];
-        if (focus.toggle >= 0)
-            p.push_back({Glyph::Cross, focus.toggle ? "Turn Off" : "Turn On"});
-        else if (focus.action == kRowUpdate)
-            p.push_back({Glyph::Cross, update_available() ? "Install" : "Check Now"});
-        else if (focus.action)
-        {
-            std::string verb = focus.values.empty() ? std::string("Select") : focus.values.front();
-            const std::string dots = "\xE2\x80\xA6";
-            if (verb.size() >= dots.size() && verb.compare(verb.size() - dots.size(), dots.size(), dots) == 0)
-                verb.resize(verb.size() - dots.size());
-            p.push_back({Glyph::Cross, verb.empty() ? std::string("Select") : verb});
-        }
-        else if (!focus.bool_value && !focus.int_value)
-            p.push_back({Glyph::DPad, "Browse"});
+        if (const std::string verb = row_verb(focus); !verb.empty())
+            p.push_back({Glyph::Cross, verb});
         else
-            p.push_back({Glyph::DPad, "Change"});
+            p.push_back({Glyph::DPad, focus.bool_value || focus.int_value ? "Change" : "Browse"});
         p.push_back({Glyph::Circle, "Sections"});
     }
     if (!pending.empty())
@@ -2142,10 +2087,19 @@ App::Action App::update_menu_rows(bool left, bool right, bool up, bool down)
         sfx(Sound::MenuScroll);
         return Action::None;
     }
-    if (pressed(BtnCircle) || pressed(BtnTriangle))
+    if (pressed(BtnCircle))
     {
         gl_menu_ = false;
         sfx(Sound::MenuScroll);
+        return Action::None;
+    }
+    if (pressed(BtnTriangle))
+    {
+        /* All of Settings, from its list of tabs. */
+        gl_menu_ = false;
+        open_menu_tab(int(Tab::Settings));
+        rail_ = 0;
+        on_rail_ = true;
         return Action::None;
     }
     if (it.kind == 8 && pressed(BtnCross) && lib_->shown() > 0)
@@ -2186,10 +2140,11 @@ App::Action App::update_menu_rows(bool left, bool right, bool up, bool down)
         }
         break;
     }
-    case 7:
-        open_menu_tab(int(Tab::Settings));
-        rail_ = 0;
-        on_rail_ = true;
+    case 9:
+        if (ra_state_ && ra_state_().signed_in)
+            open_all_achievements();
+        else
+            open_account();
         break;
     default:
         break;
@@ -2307,8 +2262,9 @@ void App::ctl_art(int which, float cx, float cy, float size, Color c)
     if (!gl_ctl_ || which < 0 || which > 9)
         return;
     const float uv[4] = {float(which) / 10.0f, 0.0f, float(which + 1) / 10.0f, 1.0f};
-    /* A picture's tint isn't toned for Light by itself: ink is, here. */
-    g.image_part(gl_ctl_, cx - size * 0.5f, cy - size * 0.5f, size, size, uv, g.toned() ? g.tone(c) : c,
+    /* A picture's tint isn't toned for Light by itself: ink is, here (5.5: and for Porpoise's dark
+     * looks, where the pictures stayed lavender among grey words). */
+    g.image_part(gl_ctl_, cx - size * 0.5f, cy - size * 0.5f, size, size, uv, g.toned() || glass() ? g.tone(c) : c,
                  0.01f); /* (as a cover: filtered when drawn small) */
 }
 
@@ -2703,9 +2659,6 @@ void App::draw_glass(double time)
         const float k = gl_launching_ ? launch_intro(time) : 0.0f;
         gl_exit_ = k * k * (3.0f - 2.0f * k);
     }
-    /* Drawn again after a pause (a game, the preview): glides start where they end. */
-    gl_snap_ = gl_drawn_at_ < 0 || time_ - gl_drawn_at_ > 0.25;
-    gl_drawn_at_ = time_;
     g.set_layer();
     g.set_tone(false);
     g.background();
@@ -2715,7 +2668,8 @@ void App::draw_glass(double time)
     layer_fade_ = 1;
 
     const bool full_page = screen_ == Screen::WiiSetup || screen_ == Screen::WiiGuide || screen_ == Screen::Mapping ||
-                           screen_ == Screen::Browse || screen_ == Screen::TileArt || screen_ == Screen::Shots;
+                           screen_ == Screen::Browse || screen_ == Screen::TileArt || screen_ == Screen::ArtSearch || screen_ == Screen::Shots ||
+                           screen_ == Screen::Controllers;
     /* (A game's settings grow out of its page, which stays behind them: it went
      * back to the library under them, and came back after.) */
     const bool details = screen_ == Screen::Details || screen_ == Screen::States ||
@@ -2732,7 +2686,13 @@ void App::draw_glass(double time)
     const float base = clamp01(1.0f - 0.22f * menu_k) * (1.0f - smooth01(0.45f, 0.95f, page_k));
     const float screen_in = screen_anim_ > 0 ? 0.25f + 0.75f * ease_out(1.0f - screen_anim_) : 1.0f;
 
-    if (!full_page && base > 0.01f)
+    const bool under = ach_page(); /* the achievements page: what it was opened from goes up as it comes */
+    if (under)
+    {
+        ach_case_ = 1;
+        ach_behind(true);
+    }
+    if (!full_page && base > 0.01f && !(under && ach_k_ >= 0.999f))
     {
         if (details)
         {
@@ -2832,8 +2792,12 @@ void App::draw_glass(double time)
             draw_browser();
         else if (screen_ == Screen::TileArt)
             draw_tile_art(time);
+        else if (screen_ == Screen::ArtSearch)
+            draw_art_search();
         else if (screen_ == Screen::Shots)
             draw_shots(time);
+        else if (screen_ == Screen::Controllers) /* (5.5: this look had left it out: the page opened on nothing) */
+            draw_controllers(time);
         else if (screen_ == Screen::Mapping)
             draw_mapping(time);
         else if (screen_ == Screen::WiiGuide)
@@ -2846,14 +2810,18 @@ void App::draw_glass(double time)
     }
     else
     {
+        if (under)
+            ach_behind(false); /* (Porpoise's name and the time stay) */
         const float top_a = clamp01(1.0f - page_k * 1.5f);
         g.set_layer(0, -150.0f * gl_exit_, 1.0f - gl_exit_); /* Play: up and away */
         draw_glass_brand(top_a);
-        if (tab_ == Tab::Library && !details && !lib_->games().empty() && screen_ == Screen::Main)
-            draw_glass_filters(base);
+        if (tab_ == Tab::Library && !details && !lib_->games().empty() && (screen_ == Screen::Main || under))
+            draw_glass_filters(base * clamp01(1.0f - ach_k_ * 2.4f));
         if (gl_page_ < 0.5f)
             draw_island(0); /* under the menu when it's open */
         g.set_layer();
+        if (under)
+            ach_behind(true);
     }
 
     /* The menu's glass: the room dimmed under it, the menu, or the page it grew to. */
@@ -2899,20 +2867,34 @@ void App::draw_glass(double time)
         /* (No island over a full page: Settings, Memory Cards, a game's settings.) */
     }
 
+    if (under)
+    {
+        ach_behind(false);
+        draw_ach_page();
+        if (ach_from_details())
+        {
+            ach_case_ = 2;
+            draw_glass_details(time, 1);
+        }
+        ach_case_ = 0;
+        draw_ach_prompts();
+    }
+
     /* The buttons to know, bottom left (Play: down and away). */
     g.set_layer(0, 120.0f * gl_exit_, 1.0f - gl_exit_);
     /* They fade as the menu's glass comes in (on the finger too), not at once. */
     const float hints = 1.0f - smooth01(0.0f, 0.6f, open_k);
     if (!full_page && hints > 0.01f)
     {
-        if (details && screen_ == Screen::Details)
+        if (details && (screen_ == Screen::Details || (under && screen_ == Screen::Achievements)))
         {
             std::vector<std::pair<Glyph, std::string>> p = {{Glyph::Cross, "Select"}, {Glyph::Circle, "Back"}};
-            p.push_back({Glyph::Triangle, "Menu"}); /* (the achievements are on the page: down) */
+            if (details_achievements(lib_->games()[std::size_t(selected_)]).valid() ||
+                can_have_achievements(lib_->games()[std::size_t(selected_)]))
+                p.push_back({Glyph::Square, "Achievements"});
+            p.push_back({Glyph::Triangle, "Menu"});
             p.push_back({Glyph::R1, lib_->games()[std::size_t(selected_)].favourite ? "Unfavorite" : "Favorite"});
-            if (lib_->shown() > 1)
-                p.push_back({kKeyL2R2, "Other Games"});
-            draw_glass_prompts(p, base * hints);
+            draw_glass_prompts(p, base * hints * clamp01(1.0f - ach_k_ * 2.4f));
         }
         else if (tab_ == Tab::Library && screen_ == Screen::Main && gl_page_ < 0.5f)
         {

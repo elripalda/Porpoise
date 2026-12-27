@@ -181,7 +181,8 @@ std::vector<Row> rows_for(int tab, Settings &p, bool wii = false, const Patches 
         r.push_back({Kind::Int, "screen_filter", "Screen Filter", &p.screen_filter, nullptr, 0,
                      {"Smooth", "Sharp", "Sharpen (CAS)", "CRT", "Arcade CRT", "VHS", "Soft VHS", "8-Bit", "Pocket",
                       "Scanlines", "Shadow Mask", "LCD", "FSR 1", "16-Bit", "NTSC Composite", "Aperture Grille", "Smooth Edges (FXAA)",
-                      "Smooth Edges + Sharpen", "FSR 1 + Smooth Edges"}});
+                      "Smooth Edges + Sharpen", "FSR 1 + Smooth Edges", "CRT Pi", "CRT Lottes", "Studio Monitor", "Living Room TV",
+            "Comic", "Painting", "Cinema", "Noir", "Newsprint", "Black-and-White TV"}});
         r.push_back({Kind::Int, "filter_strength", "Filter Strength", &p.filter_strength, nullptr, 1,
                      {"10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"}});
         /* Color and the border, and the crop: each its own group, closed
@@ -190,7 +191,7 @@ std::vector<Row> rows_for(int tab, Settings &p, bool wii = false, const Patches 
             Row g;
             g.kind = Kind::Group;
             g.key = "";
-            g.label = "Color and Border";
+            g.label = "Color and Side Panels";
             g.index = kGroupColor;
             g.gap_before = true;
             r.push_back(g);
@@ -200,7 +201,7 @@ std::vector<Row> rows_for(int tab, Settings &p, bool wii = false, const Patches 
                 r.push_back({Kind::Int, "color_saturation", "Saturation", &p.color_saturation, nullptr, 0, kAdjust});
                 r.push_back({Kind::Int, "color_contrast", "Contrast", &p.color_contrast, nullptr, 0, kAdjust});
                 r.push_back({Kind::Int, "color_warmth", "Warmth", &p.color_warmth, nullptr, 0, kAdjust});
-                r.push_back({Kind::Border, "border", "Border"});
+                r.push_back({Kind::Border, "border", "Side Panels"});
                 for (std::size_t i = r.size() - 5; i < r.size(); ++i)
                     r[i].child = true;
             }
@@ -359,7 +360,7 @@ const char *help_for(const Row &row, const Settings &p)
         return "Takes effect the next time the game starts. On, for a game without a widescreen code, uses the "
                "emulated widescreen hack, which can glitch at the screen edges.";
     if (row.key == std::string("border"))
-        return "Fills the bars beside a 4:3 picture (widescreen off). Add your own PNGs to /data/porpoise/borders.";
+        return "What fills the bars beside a 4:3 picture. They show with Widescreen off.";
     if (row.key == std::string("shader_mode"))
         return "Async Ubershaders hide the stutter when a game draws something new. Takes effect after a restart of the game.";
     if (row.key == std::string("texture_cache"))
@@ -422,7 +423,7 @@ const char *help_for(const Row &row, const Settings &p)
         return row.index == kGroupCrop
                    ? "Trim the picture's edges: black bars a game draws, or a picture that doesn't quite fill the "
                      "screen. Cross opens it."
-                   : "Extra bloom, color and the border beside a 4:3 picture. Cross opens it.";
+                   : "Extra bloom, color and the side panels of a 4:3 picture. Cross opens it.";
     if (row.key && std::strncmp(row.key, "crop_", 5) == 0 && std::strcmp(row.key, "crop_overscan") != 0)
         return "Cuts this much off that edge; the rest fills the screen at its own shape. You see it as you change "
                "it, and it's kept for this game.";
@@ -520,10 +521,11 @@ enum { kIgResume, kIgSave, kIgLoad, kIgShot, kIgFast, kIgControls, kIgSettings, 
 
 Texture *App::ig_icon(int which)
 {
-    static const char *const kFiles[18] = {"resume", "save", "load", "shot", "fast", "controls",
+    static const char *const kFiles[22] = {"resume", "save", "load", "shot", "fast", "controls",
                                            "settings", "quit", "restart", "power", "fps", "disc",
-                                           "phone", "remote", "add", "bolt", "panel", "report"};
-    if (which < 0 || which >= 18)
+                                           "phone", "remote", "add", "bolt", "panel", "report",
+                                           "trophy", "tv", "mods", "sides"};
+    if (which < 0 || which >= 22)
         return nullptr;
     if (!ig_icon_tried_[which])
     {
@@ -765,6 +767,17 @@ void App::open_game_menu(Game *game, Settings *play)
     mp_holds_seen_ = false; /* (the Move's Start, held to open it, isn't a hold to close it) */
     mp_steps_ = 0;
     sfx(Sound::DetailsFlip);
+}
+
+void App::menu_show_achievement(const std::string &title)
+{
+    if (!menu_has_achievements())
+        return;
+    menu_tab_ = kTabCount;
+    menu_dock_ = false; /* (the Dock has no list) */
+    for (int i = 0; i < int(ach_.list.size()); ++i)
+        if (!title.empty() && ach_.list[std::size_t(i)].title == title)
+            ach_focus_ = i;
 }
 
 int App::update_game_menu(const Input &in, double dt)
@@ -2565,6 +2578,7 @@ void App::return_from_game()
 {
     menu_free_slots();
     details_ach_for_.clear(); /* the game just played may have unlocked some */
+    ach_k_ = ach_v_ = 0;
     ach_live_ = false;
     menu_game_ = nullptr;
     menu_play_ = nullptr;

@@ -401,6 +401,10 @@ Spec load(const std::string &data_dir, const std::string &game_id)
         if (eq == std::string::npos || l.size() < 4)
             continue;
         const std::string key = l.substr(0, eq), value = l.substr(eq + 1);
+        if (key == "logo")
+            s.logo = value;
+        else if (key == "title")
+            s.title = value;
         Layer *layer = key.rfind("icon.", 0) == 0 ? &s.icon : key.rfind("bg.", 0) == 0 ? &s.bg : nullptr;
         if (!layer)
             continue;
@@ -443,7 +447,35 @@ bool save(const std::string &data_dir, const std::string &game_id, const Spec &s
                      names[i], l.source, names[i], l.file.c_str(), names[i], l.fit, names[i], l.behind, names[i],
                      double(l.zoom), names[i], double(l.x), names[i], double(l.y));
     }
+    if (!spec.logo.empty())
+        std::fprintf(f, "logo=%s\n", spec.logo.c_str());
+    if (!spec.title.empty())
+        std::fprintf(f, "title=%s\n", spec.title.c_str());
     return porpoise::finish_atomic(f, path);
+}
+
+bool load_logo(const std::string &path, Picture &out, int max_w, int max_h)
+{
+    Picture p;
+    out = {};
+    if (!load_picture(path, p, 4096))
+        return false;
+    int x0 = p.w, y0 = p.h, x1 = -1, y1 = -1;
+    for (int y = 0; y < p.h; ++y)
+        for (int x = 0; x < p.w; ++x)
+            if (at(p, x, y)[3] > 8)
+            {
+                x0 = std::min(x0, x);
+                x1 = std::max(x1, x);
+                y0 = std::min(y0, y);
+                y1 = std::max(y1, y);
+            }
+    if (x1 < x0)
+        return false; /* nothing to see */
+    const int w = x1 - x0 + 1, h = y1 - y0 + 1;
+    const float k = std::min({1.0f, float(max_w) / float(w), float(max_h) / float(h)});
+    out = region(p, x0, y0, w, h, std::max(1, int(float(w) * k)), std::max(1, int(float(h) * k)));
+    return !out.empty();
 }
 
 bool load_picture(const std::string &path, Picture &out, int max_side)

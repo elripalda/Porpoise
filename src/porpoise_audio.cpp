@@ -26,6 +26,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <vector>
 #include <pthread.h>
 #include <time.h>
 
@@ -86,6 +87,9 @@ struct Audio
     int pull_buffer_ms = 80;
     bool pull_fill_gaps = true;
     double rate_error = 0.0; /* the mixer queue's distance from its aim, smoothed (worker only) */
+    /* play_over: guarded by mutex; the worker mixes it in last. */
+    std::vector<std::int16_t> over;
+    std::size_t over_at = 0; /* frame */
     std::atomic<unsigned> gaps{0}; /* grains the mixer had no new sound for (for the log) */
 };
 
@@ -230,6 +234,26 @@ void *worker(void *)
             }
         }
 
+        /* A sound over it all (play_over), onto the front pair. */
+        pthread_mutex_lock(&a.mutex);
+        if (!a.over.empty())
+        {
+            const std::size_t frames = a.over.size() / 2, take = std::min(grain, frames - a.over_at);
+            for (std::size_t i = 0; i < take; ++i)
+                for (int c = 0; c < 2; ++c)
+                {
+                    std::int16_t &o = a.out[i * std::size_t(out_ch) + std::size_t(c)];
+                    o = std::int16_t(std::clamp(int(o) + a.over[(a.over_at + i) * 2 + std::size_t(c)], -32768, 32767));
+                }
+            a.over_at += take;
+            if (a.over_at >= frames)
+            {
+                a.over.clear();
+                a.over_at = 0;
+            }
+        }
+        pthread_mutex_unlock(&a.mutex);
+
         const float volume = a.muted.load(std::memory_order_relaxed)
                                  ? 0.0f
                                  : a.volume.load(std::memory_order_relaxed);
@@ -366,6 +390,17 @@ void push_direct(const std::int16_t *frames, std::size_t count)
     a.prev[0] = frames[(count - 1) * 2];
     a.prev[1] = frames[(count - 1) * 2 + 1];
     pthread_mutex_unlock(&a.mutex);
+}
+
+void play_over(std::vector<std::int16_t> frames)
+{
+    if (!g || g->dead || frames.size() < 2)
+        return;
+    frames.resize(frames.size() & ~std::size_t(1));
+    pthread_mutex_lock(&g->mutex);
+    g->over.swap(frames);
+    g->over_at = 0;
+    pthread_mutex_unlock(&g->mutex);
 }
 
 void set_buffer(int level)

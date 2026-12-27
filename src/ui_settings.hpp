@@ -114,6 +114,8 @@ struct Settings
     bool menu_music = true;
     int music_volume = 4; /* 0..10: a quiet bed by default */
     bool menu_sounds = true;
+    int ra_sound = 0;       /* 5.5: an achievement's one sound: 0 the PS5's, 1 RetroAchievements', 2 Porpoise's, 3 off */
+    bool ra_hide_unlocked = false; /* a game's achievements: only the ones still to get (Square there) */
     int sound_set = 0;      /* the menus' sounds: porpoise::sfx::Set (0 Crisp, 1 Soft, 2 Porpoise's own) */
     int sounds_volume = 8;
     /* Controls */
@@ -302,6 +304,7 @@ struct Settings
     /* The console's own settings (beta). */
     bool wii_widescreen = true;
     bool pal60 = true;
+    bool region_free = false; /* 5.5 (#52): Dolphin's Allow Mismatched Region Settings (PORPOISE_REGION_FREE) */
     int sensor_bar = 0;     /* 0 below the TV, 1 above */
     bool wii_menu_boot = false; /* Wii discs start from the player's own Wii Menu */
     bool gc_bios = false;   /* the GameCube's start-up, from the player's own IPL.bin */

@@ -19,13 +19,16 @@
 #include <utility>
 #include <vector>
 
+#include "porpoise_forwarders.hpp"
 #include "porpoise_banner.hpp"
 #include "porpoise_borders.hpp"
 #include "porpoise_netfs.hpp"
 #include "ui_achievements.hpp"
 #include "ui_theme.hpp"
 #include "ui_cheats.hpp"
+#include "porpoise_sgdb.hpp"
 #include "porpoise_tile_art.hpp"
+#include "porpoise_mods.hpp"
 #include "ui_gfx.hpp"
 #include "ui_library.hpp"
 #include "ui_memcard.hpp"
@@ -202,7 +205,7 @@ public:
     }
     void preview_real_remote_setup() /* the UI preview: Wii Remote Setup with real Wii Remotes */
     {
-        ws_real_ = true;
+        ws_real_ = ws_real_page_ = true;
         ws_game_ = nullptr;
         screen_ = Screen::WiiSetup;
     }
@@ -260,11 +263,26 @@ public:
         ws_view_ = view;
         ws_open_ = open;
         ws_focus_ = focus;
+        ws_sw_ = focus == 5;
         ws_front_ = sub;
         ws_sub_ = sub;
         ws_scroll_ = ws_scroll_to_;
         ws_pic_ = -2;
         ws_pic_was_ = -1;
+    }
+    /* Where the hub is, for the preview's walk through it. */
+    std::string preview_hub_state() const
+    {
+        return "player " + std::to_string(ws_player_ + 1) + " view " + std::to_string(ws_view_) + " focus " + std::to_string(ws_focus_) +
+               " tile " + std::to_string(ws_player_ > 0 ? ws_pcol_ : ws_col_) + " device " + std::to_string(hub_device()) + " as " +
+               std::to_string(hub_as_now()) + (screen_ == Screen::WiiSetup ? "" : " closed");
+    }
+    void preview_hub_open()
+    {
+        settings_->wii_source = 0;
+        settings_->wii_move = settings_->wii_nav = settings_->phone_pointer = false;
+        settings_->wii_controller = 0; /* (Remote + Nunchuk) */
+        open_wii_setup(nullptr, false, "");
     }
     /* 4.5 Beta 4: the hub on another player's page, holding hold, playing as as. */
     void preview_hub_player(int player, int hold, int as)
@@ -403,6 +421,18 @@ public:
                     settings_row_ = first_row_of(name) + row;
             }
     }
+    /* tools/ui-preview: what the page on screen has, to open every part of it. */
+    std::vector<std::string> preview_section_names()
+    {
+        std::vector<std::string> out;
+        for (int i = 0; i < section_count(); ++i)
+            out.push_back(section_name(i));
+        return out;
+    }
+    int preview_row_count() const { return int(rows_.size()); }
+    /* ...and every row's help: how many lines it takes, by width and size. */
+    std::vector<std::pair<int, std::string>> preview_help_lines(float size, float width, int font);
+    int preview_screen() const { return int(screen_); }
     /* tools/ui-preview: the Online hub on a card (its rows when inside). */
     void preview_hub(int mode, bool inside, int row, int typing = 0, const std::string &text = "",
                      const std::vector<std::pair<std::string, std::string>> &servers = {})
@@ -416,6 +446,18 @@ public:
         hub_.kb = Keyboard{};
         hub_.kb.numeric = typing == 2;
         hub_.name = "Dawnofthed WFC";
+    }
+    void preview_key(const std::string &key, int choice = -1) /* tools/ui-preview: the row with that key */
+    {
+        for (int i = 0; i < int(rows_.size()); ++i)
+            if (rows_[std::size_t(i)].key == key && !rows_[std::size_t(i)].header)
+            {
+                settings_row_ = i;
+                on_rail_ = false;
+                if (choice >= 0 && rows_[std::size_t(i)].int_value)
+                    *rows_[std::size_t(i)].int_value = choice;
+                break;
+            }
     }
     void preview_hub_close() { hub_ = HubPanel{}; }
 #endif
@@ -487,6 +529,8 @@ public:
      * core's order), for Change Disc; 4.0: and other games' discs that can go
      * in (title and disc number, after the game's own). current: which of all
      * of them is in (-1: none known). */
+    /* The in-game menu, just opened, on Achievements with this one in focus ("" for the first): from a pop-up. */
+    void menu_show_achievement(const std::string &title);
     void set_menu_discs(std::vector<int> own, int current, std::vector<std::pair<std::string, int>> others = {});
     /* The disc Change Disc chose (of the game's own, then the others), or -1. */
     int take_menu_disc();
@@ -616,16 +660,19 @@ public:
         bool signed_in = false, busy = false;
         std::string user, message;
         int points = 0;
+        std::string avatar; /* 5.5: its picture's file, or "" */
     };
     void set_ra(std::function<RaState()> state, std::function<bool(const std::string &, const std::string &)> login,
-                std::function<void()> logout)
+                std::function<void()> logout, std::function<void()> want_avatar = {})
     {
+        ra_avatar_ = std::move(want_avatar);
         ra_state_ = std::move(state);
         ra_login_ = std::move(login);
         ra_logout_ = std::move(logout);
     }
     /* The account panel (L1 + Square in the library, or Settings > Games). */
     void open_account();
+    void close_account();
     /* Signed in or out: Settings' row says so. */
     void account_changed() { build_settings(); }
     /* A game's achievements: live (the game running) or as last kept. */
@@ -640,6 +687,38 @@ public:
     }
 #endif
 #ifdef PORPOISE_HOST_PREVIEW
+    void preview_all_achievements() { open_all_achievements(); }
+    void preview_menu(bool open)
+    {
+        gl_menu_ = false;
+        if (open)
+            glass_open_menu();
+    }
+    void preview_sort()
+    {
+        screen_ = Screen::Sort;
+        sort_row_ = 0;
+    }
+    void preview_open_tile_art(int game)
+    {
+        game_for_ = &lib_->games()[std::size_t(game)];
+        open_tile_art();
+    }
+    void preview_open_details(int game)
+    {
+        selected_ = game;
+        open_screen(Screen::Details);
+    }
+    void preview_art_key() { open_art_key(true); }
+    std::string preview_art_logo() const { return art_.spec.logo; }
+    void preview_home() { open_screen(Screen::Main); }
+    void preview_vsync(bool off)
+    {
+        draft_.vsync = false;
+        draft_.frame_gen = true;
+        ask_vsync(off);
+    }
+    bool preview_vsync_is(bool vsync, bool gen) const { return draft_.vsync == vsync && draft_.frame_gen == gen; }
     void preview_account(bool typing, int field, int kr, int kc)
     {
         open_account();
@@ -720,6 +799,7 @@ private:
         Welcome,      /* the first start: choose a theme */
         Achievements, /* a game's RetroAchievements, from its Details (Square) */
         TileArt,      /* a game's home screen tile art (its settings > Home screen) */
+        ArtSearch,    /* SteamGridDB's art for it, or the key's page (Settings) */
         Shots,        /* screenshots: every game's (Settings) or one game's (Details) */
         Controllers,  /* Controllers & Accessories: the DualSense, the DolphinBar, Wii Remotes 1-4 (ui_app_controllers.cpp) */
     };
@@ -747,6 +827,7 @@ private:
         std::string group;    /* the part of the tab it's in (the section it had before 4.5) */
         int live = -1;       /* Controllers & Accessories: its value is what that device does now (0 DualSense, 1 DolphinBar, 2-5 Wii Remote 1-4) */
     };
+    std::string row_verb(const SettingRow &row) const;
     /* 5.1: the Phone as Wii Remote row, switched on (as shown: the draft) */
     static bool phone_row_on(const SettingRow &r)
     {
@@ -781,6 +862,8 @@ private:
         NandRemove,      /* Console > Wii System Data: the imported Wii set aside, a fresh one in its place */
         SysUpdate,       /* Console > Wii System Update: for update_region_ */
         PhoneConnect,    /* 5.1: Connect Your Phone: the code, closed when a phone is on */
+        VsyncFrameGen,   /* 5.5: V-Sync off with Frame Generation on, or the other way round */
+        RemoveTile,      /* 5.5: a game's home screen tile taken away (tile_going_) */
         CrashReport,     /* 5.1: Porpoise closed on a crash last time: Save Report, or Not Now */
     };
     struct Dialog
@@ -811,11 +894,34 @@ private:
     /* A frame of typing into text: true when OK (or Options, or Circle) ends it. */
     bool keyboard_update(Keyboard &kb, std::string &text, std::size_t limit, bool spaces, bool up, bool down,
                          bool left, bool right);
-    /* The keyboard, its top at y; the panel's glass for its board. */
-    void draw_keyboard(const Keyboard &kb, float y, const Glass &face);
     static float keyboard_height();
-    void draw_keyboard_prompts(bool numeric = false);
+    /* 5.5: the pop-ups' own colors, a set for each kind of look (draw_dialog's, and the pages made the
+     * same way: the account, a game's achievements). Drawn inside in_true_color. */
+    struct CardPal
+    {
+        Color card, edge, title, body, tile, veil, ok, warn;
+        bool light = false;
+    };
+    CardPal card_pal() const;
+    /* The keyboard on such a card; done: what its last key says. */
+    void draw_keyboard_card(const Keyboard &kb, float y, const CardPal &p, const std::string &done);
     float keyboard_height_for(const Keyboard &kb) const;
+    /* 5.5: what every pop-up is made of (ui_app_pop.cpp), inside in_true_color. */
+    struct PopInk
+    {
+        Color accent, good, bad, hint; /* words in teal, green, red, and quiet ones, readable on the card */
+    };
+    static PopInk pop_ink(const CardPal &p);
+    void pop_veil(const CardPal &p, float t);
+    void pop_card(const CardPal &p, float x, float y, float w, float h);
+    void pop_tile(const CardPal &p, float x, float y, float w, float h, float radius, bool on);
+    void pop_button(const CardPal &p, float x, float y, float w, float h, const std::string &label, bool on, bool danger = false,
+                    bool dim = false);
+    void pop_dots(float x, float y, double time, bool still);
+    void pop_tick(float cx, float cy, float size, Color c);
+    double type_box_at_ = -1, type_box_from_ = 0; /* draw_name_box: drawn last, and since when */
+    /* A pop-up of its own while something runs. part: 0 to 1, or less than 0 when that isn't known. */
+    void draw_pop_progress(const std::string &title, const std::string &now, const std::string &note, float part, double time);
 
     /* The RetroAchievements account panel and its keyboard. */
     struct AccountPanel
@@ -828,6 +934,19 @@ private:
         Keyboard kb;
         bool was_busy = false;
         float anim = 0;
+        /* 5.5 */
+        bool show = false;           /* the password in plain letters (R3) */
+        double typed_at = -10;       /* its last letter shows for a moment */
+        std::size_t typed_n = 0;
+        bool phone = false;          /* a phone has the sign-in page open */
+        bool by_phone = false;       /* this sign-in came from it */
+        bool phone_off = false;      /* Circle: back to the panel, while that phone is still there */
+        double url_at = -10;
+        std::string url;             /* the code's */
+        Texture *qr = nullptr;
+        std::vector<Achievement> latest; /* signed in: the last ones unlocked, in any game */
+        std::vector<std::string> latest_game;
+        int unlocked = 0, games = 0;
     };
     AccountPanel acct_;
 
@@ -976,7 +1095,10 @@ private:
     std::function<std::vector<std::pair<bool, std::string>>()> diagnostics_;
     void run_diagnostic();
     std::function<bool(const std::string &, const std::string &)> ra_login_;
-    std::function<void()> ra_logout_;
+    std::function<void()> ra_logout_, ra_avatar_;
+    bool ask_vsync_off_ = false;
+    void ask_vsync(bool vsync_changed);
+    void answer_vsync(bool yes);
     /* L1 changes tab when it's let go, unless Square came while it was held
      * (L1 + Square: the account panel). */
     bool l1_armed_ = false, l1_chord_ = false, l1_tap_ = false;
@@ -988,6 +1110,68 @@ private:
     AchievementSet ach_;        /* the set shown */
     std::string ach_for_;       /* its game's disc ID */
     bool ach_live_ = false;     /* from the running game */
+    /* 5.5: the Achievements page: every badge in a grid, by what's unlocked, and the one in focus
+     * beside it; or every game's set (ach_all_), the way in from the account. */
+    struct AchGame
+    {
+        std::string id, title, badge_url;
+        int unlocked = 0, total = 0, points = 0, points_total = 0;
+        long long latest = 0; /* when the last was unlocked */
+        bool kept = false;    /* its list is here (else it's asked for when it's opened) */
+    };
+    bool ach_all_ = false, ach_from_all_ = false;
+    int ach_filter_ = 0;   /* 0 all, 1 unlocked, 2 locked, 3 missable */
+    int ach_order_ = 0;    /* 0 latest, 1 rarest, 2 most points */
+    std::vector<int> ach_view_; /* what the grid shows, into ach_.list */
+    int ach_at_ = 0, ach_game_at_ = 0;
+    float ach_row_ = 0, ach_game_row_ = 0; /* the first row shown, gliding */
+    double ach_moved_ = -10;
+    std::vector<AchGame> ach_games_;
+    std::vector<std::pair<Achievement, std::string>> ach_latest_; /* the last unlocked, with its game */
+    void ach_make_view();
+    bool ach_hidden(const Achievement &a) const; /* unlocked, with Hide Unlocked on */
+    /* 5.5: a game not played here yet: RetroAchievements is asked for its list (porpoise_racat). */
+    std::string ach_title_;       /* the page's game, while its list isn't here */
+    int ach_state_ = 0;           /* racat::State */
+    int ach_library_ = 0;         /* the same, for every game of the library */
+    double details_ach_at_ = -10; /* when that Details game came up (asked for once it stays) */
+    int want_achievements(const Game &game);
+    bool can_have_achievements(const Game &game) const;
+    void poll_achievements();
+    /* The page in the look in use: where it goes, its colors and its surfaces. It comes up from under what it
+     * was opened from, which goes up out of the way, and the game's case, box or disc stays, small, by the title. */
+    struct AchLook
+    {
+        int kind = 0; /* 0 the Porpoise look, 1 Legacy and its kin, 2 Revolution, 3 Star Cube */
+        float x = 0, y = 0, right = 0, bottom = 0;
+        CardPal p;
+        Color track, bar, gold;
+    };
+    AchLook ach_look() const;
+    void ach_card(const AchLook &l, float x, float y, float w, float h);
+    void ach_chip(const AchLook &l, float x, float y, float w, float h, const std::string &label, bool on, float size);
+    void ach_ring(const AchLook &l, float x, float y, float w, float h, float r);
+    void ach_bar(const AchLook &l, float x, float y, float w, float h, float done, bool gold);
+    float ach_k_ = 0, ach_v_ = 0;  /* how far in the page is, and how fast */
+    bool ach_free_ = false;        /* its pictures go once it's gone */
+    int ach_case_ = 0;             /* what a game's page draws: 0 all, 1 all but its case, 2 only that */
+    double ach_tiles_at_ = -10, ach_came_at_ = -10; /* the badges come in from; the list arrived */
+    bool ach_from_details() const { return ach_back_ == Screen::Details && !ach_all_ && !ach_from_all_; }
+    bool ach_page() const { return screen_ == Screen::Achievements || ach_k_ > 0; }
+    void ach_tick(double dt);
+    void ach_close();
+    void ach_behind(bool on);      /* what's drawn until it's off again goes up with the page */
+    void draw_ach_page();
+    void draw_ach_prompts();
+    void draw_ach_head(const AchLook &l, const std::string &title, const AchievementSet *s);
+    void draw_ach_wait(const AchLook &l, float alpha);
+    void draw_avatar(const RaState &who, float x, float y, float size, const CardPal &p);
+    void read_achievement_games();
+    void open_all_achievements();
+    int ach_count(int filter) const;
+    void draw_ach_set(const AchLook &l);
+    void draw_ach_games(const AchLook &l);
+    void draw_ach_badge(const Achievement &a, float x, float y, float size, const CardPal &p);
     double ach_loaded_at_ = -1;
     int ach_focus_ = 0;
     float ach_scroll_ = 0;
@@ -1003,8 +1187,7 @@ private:
     void draw_achievement_list(float x, float y, float w, float h);
     void draw_achievement_card(float x, float y, float w, float h);
     void open_achievements(const Game &game);
-    Action update_achievements_screen(bool up, bool down);
-    void draw_achievements_screen();
+    Action update_achievements_screen(bool up, bool down, bool left, bool right);
     bool menu_has_achievements() const { return ach_live_ && ach_.valid(); }
     const AchievementSet &details_achievements(const Game &game);
 
@@ -1054,7 +1237,7 @@ private:
     void draw_helix(double time);
     void draw_glass_cube(float cx, float cy, float size, float yaw, float pitch, float roll, Color tint, Color rim,
                          Texture *front, float alpha, bool lit);
-    void draw_disc(Game *game, float cx, float cy, float d, float spin, float yaw, float alpha, bool focused);
+    void draw_disc(Game *game, float cx, float cy, float d, float spin, float yaw, float alpha);
     /* load_art false: only art already loaded (the spines view's far cases). */
     void draw_case_model(Game &game, float cx, float cy, float w, float h, float depth, float yaw, float alpha, bool load_art);
     void draw_box3d(Game &game, float cx, float cy, float w, float h, float depth, float yaw, float alpha,
@@ -1104,6 +1287,9 @@ private:
     bool credits_open_ = false; /* About > Credits shown */
     void set_own_count();
     void add_cheat_rows();
+    porpoise::mods::List mods_; /* 5.5: game_for_'s mods; the rows point into it */
+    std::string mods_for_;
+    void add_mod_rows();
     std::vector<Cheat> cheats_;
     std::deque<bool> cheat_on_; /* a deque: the rows point at its elements */
     std::string sys_dir_;
@@ -1283,6 +1469,11 @@ private:
     float boot_time() const;
     bool boot_on_ = false, boot_legacy_ = false, boot_sound_ = false, boot_music_ = false;
     double boot_t0_ = 0, preview_boot_t_ = -1;
+    /* soften_cuts: what the last frame showed */
+    void soften_cuts(double time);
+    unsigned seen_open_ = 0;
+    Screen seen_screen_ = Screen::Main;
+    double seen_at_ = -1;
     int boot_events_ = 0;
     std::uint32_t boot_prev_ = 0;
     static constexpr int kTraceSteps = 12;   /* assets/brand/boot/trace-*.png (tools/make-wordmark.py) */
@@ -1352,7 +1543,7 @@ private:
     void rev_landed();
     int rev_tab_hit(float px, float py) const;
     void draw_rev_pointer();
-    std::vector<std::pair<int, std::string>> rev_chips(const Game &game) const;
+    std::vector<std::pair<int, std::string>> rev_chips(const Game &game);
     void rev_details_rects(const Game &game, std::vector<std::pair<int, std::array<float, 4>>> &out);
     Action update_rev_details(bool left, bool right, bool up, bool down, double dt);
     void draw_rev_picture(Game &game, float x, float y, float w, float h, float fade);
@@ -1472,7 +1663,7 @@ private:
     void glass_filters(std::vector<int> &shows) const; /* the filters there are games for */
     struct GlassItem
     {
-        int kind = 0; /* 1 Sort By, 2 Get Covers, 3 Memory Cards, 4 a heading, 5 a Settings tab, 6 Show, 7 Full Settings, 8 Favorite */
+        int kind = 0; /* 1 Sort By, 2 Get Covers, 3 Memory Cards, 4 a heading, 5 a Settings tab, 6 Show, 8 Favorite, 9 RetroAchievements */
         int section = -1;
         std::string label, value;
     };
@@ -1535,6 +1726,9 @@ private:
     /* How draw_box3d draws a case for the Porpoise look: a Wii game's in white
      * plastic, a little darker off to the side, its reflection on the floor. */
     float box_bright_ = 1, box_reflect_ = 0;
+    /* What of the next case can be seen (from, to; design pixels across): the rest stands behind the
+     * one in front of it, and isn't drawn. */
+    float box_from_ = -1e9f, box_to_ = 1e9f;
     bool box_white_wii_ = false;
     bool isl_open_ = false;
     /* The island's shortcuts (Oct 24): Memory Cards, Settings, Online,
@@ -1583,9 +1777,6 @@ private:
     bool isl_dragging_ = false;
     float isl_drag_ = 0, isl_drag_base_ = 0, isl_drag_speed_ = 0;
     int isl_y0_ = 0, isl_x0_ = 0;
-    bool gl_ach_ = false;     /* a game's page: its achievements' list shown */
-    float gl_ach_k_ = 0, gl_ach_first_ = 0, gl_ach_first_to_ = 0;
-    int gl_ach_row_ = 0;
     double gl_swipe_at_ = -1;
     double isl_t0_ = 0;
     double isl_drawn_at_ = -1; /* drawn again after a pause: it's the size it's going to */
@@ -1706,9 +1897,9 @@ private:
     /* 5.1: the in-game menu's looks (Settings > Interface > In-Game Menu) */
     bool menu_dock_ = false;          /* the Dock is up (not the panel it opens for Controls and Settings) */
     int menu_dock_sel_ = 0;
-    Texture *ig_icon_[18] = {};
-    bool ig_icon_tried_[18] = {};
-    enum { kIconControls = 5, kIconFps = 10, kIconPhone = 12, kIconRemote, kIconAdd, kIconBolt, kIconPanel, kIconReport };
+    Texture *ig_icon_[22] = {};
+    bool ig_icon_tried_[22] = {};
+    enum { kIconFast = 4, kIconControls = 5, kIconFps = 10, kIconPhone = 12, kIconRemote, kIconAdd, kIconBolt, kIconPanel, kIconReport, kIconTrophy, kIconTv, kIconMods, kIconSides, kIconDisc = 11 };
     Texture *ig_icon(int which);      /* ui_app_ingame.cpp kIg* */
     void draw_game_dock(double time, float t);
     /* 5.1: a place that follows its target smoothly (a highlight moving between rows or tiles). It
@@ -1766,6 +1957,7 @@ private:
     void open_controllers(int select);
     Action update_controllers(bool up, bool down, bool left, bool right);
     void draw_controllers(double time);
+    void page_heading(const std::string &title, const std::string &sub);
     std::string controller_row_value(int which, std::string *help) const;
     void refresh_controller_rows();
     /* Which of Controllers & Accessories' devices are plugged in, as the
@@ -1792,6 +1984,9 @@ private:
     static constexpr int kPhoneConnectItem = 101; /* a kRowControllers row's folder */
     void open_phone_connect();
     bool phone_row_was_on_ = false, phone_row_seen_ = false;
+    int phone_connect_player_ = 0;     /* 5.5: whose code Connect Your Phone shows (0..3) */
+    unsigned phone_connect_on_ = 0;    /* the players with a phone, as last seen there */
+    void phone_connect_show(int player);
     int phone_connect_had_ = 0;        /* phones on as Connect Your Phone opened: it closes when another joins */
     int phone_sm_seen_ = -1;           /* the phone's smoothing, saved once it has stayed put a second */
     double phone_sm_since_ = 0;
@@ -1978,7 +2173,34 @@ private:
     int ws_focus_ = 0;      /* what the D-pad is on (HubFocus, or a row's id) */
     int ws_sub_ = 0;        /* within it: a button, a swatch, a tile */
     int ws_front_ = 0;      /* the three tiles: which */
-    int ws_main_at_ = -1;   /* 5.1: the main tile the D-pad stopped on without choosing it (Wii Remote: Cross chooses) */
+    int ws_col_ = -1;       /* 5.5: along the row of tiles in focus; -1: the one in use */
+    bool ws_sw_ = false;    /* the D-pad is on the four players */
+    bool ws_real_page_ = false; /* the Wii Remotes' steps, opened from the hub */
+    /* What the hub offers: a Wii controller to play as, and what there is to do. */
+    struct HubAs
+    {
+        std::string label;
+        int icon, icon2;
+        int controller;
+        bool nav;
+    };
+    struct HubDo
+    {
+        int act; /* HubDoAct */
+        std::string title, state;
+        int mood; /* 0 plain, 1 good, 2 wants doing */
+    };
+    int hub_device() const;                /* 0 DualSense, 1 Move, 2 real Wii Remotes, 3 a phone */
+    std::vector<HubAs> hub_as() const;     /* what that can play as */
+    int hub_as_now() const;                /* which of them it does */
+    std::vector<HubDo> hub_todo();
+    bool hub_take_device(int device);
+    bool hub_take_as(int i);
+    Action hub_do(int act, int dir);
+    void hub_tile(int row, int i, float x, float y, float w, float h, const std::string &label, int icon, int icon2,
+                  bool in_use, bool ok, bool focused, float alpha);
+    void draw_hub_front(double time);
+    std::string real_remote_state(bool &good) const; /* ui_app_controllers.cpp */
     int ws_scope_ = 1;      /* 0 just this game, 1 every Wii game */
     bool ws_dirty_ = false; /* something kept since the hub opened */
     Settings ws_eff_;       /* the values shown: every game's, with this game's own over them */
@@ -2100,6 +2322,11 @@ private:
     Texture *report_qr_ = nullptr; /* made from report_url_ (report_qr()) */
     std::string report_url_for(const Game &game) const;
     Texture *report_qr(Gfx &g, const std::string &url);
+    Texture *make_qr(Gfx &g, const std::string &url);
+    void draw_panels_preview(float x, float y, float w, float h, float alpha);
+    Texture *panels_tex_ = nullptr; /* 5.5: Settings > Side Panels: the ones chosen */
+    std::string panels_name_, panels_path_;
+    double panels_at_ = 0;
     Texture *ripalda_ = nullptr; /* Ruben's mark, beside his name in About */
     bool mark_tried_ = false;
     bool qr_tried_ = false;
@@ -2110,23 +2337,77 @@ private:
      * player's own), and whether Porpoise closes after the game. */
     bool fwd_exit_ = true;
 
-    /* The tile art editor (ui_app_tileart.cpp): the icon and the background
-     * a game's home screen tile is made with, seen as they will be. */
+    /* The tile art editor (ui_app_tileart.cpp): the icon, the background and the logo a game's home screen
+     * tile is made with, seen as they will be. */
     struct TileArtEditor
     {
         porpoise::tileart::Spec spec;
-        int part = 0; /* 0 the icon, 1 the background */
-        int row = 0;  /* 0 the picture, 1 how it fits, 2 what's behind it */
-        Texture *tex[2] = {nullptr, nullptr};
+        int part = 0; /* 0 the icon, 1 the background, 2 the logo */
+        int row = 0;  /* into tile_rows() */
+        Texture *tex[3] = {nullptr, nullptr, nullptr};
+        int logo_w = 0, logo_h = 0;        /* tex[2]'s */
         porpoise::tileart::Picture src[2]; /* each part's picture, small for the preview */
-        std::string src_from[2];          /* the file it was read from */
-        bool dirty[2] = {true, true};
-        bool shown[2] = {false, false}; /* the preview has a picture */
+        std::string src_from[3];           /* the file it was read from */
+        bool dirty[3] = {true, true, true};
+        bool shown[3] = {false, false, false}; /* the preview has a picture */
         int waiting = -1;               /* the source being downloaded, -1 none */
         std::string note;               /* what the preview can't show, and why */
-        bool picking = false;           /* the folder browser is choosing a picture */
+        bool typing = false;            /* the tile's name, on the keyboard */
+        std::string name;
+        Keyboard kb;
     };
     TileArtEditor art_;
+    std::vector<int> tile_rows() const;
+    std::string tile_name() const; /* the tile's: the player's, or the game's */
+    /* 5.5: SteamGridDB's art for it (ui_app_artsearch.cpp, porpoise_sgdb): a game found by name, its icons,
+     * covers, banners, backdrops and logos to choose from; and the player's API key. */
+    struct ArtSearch
+    {
+        bool from_settings = false; /* only the key's page */
+        bool keying = false;        /* the key's page: no key yet, or it's being changed */
+        int typing = 0;             /* the keyboard: 1 the name looked for, 2 the key */
+        std::string name, text;
+        Keyboard kb;
+        int kind = 0, part = 0;     /* the pictures shown; the part of the tile the player came from */
+        int at = 0, row = 0;        /* the picture in focus; the key page's button */
+        float scroll = 0;
+        std::vector<porpoise::sgdb::Hit> hits;
+        int hit = 0, hit_at = 0;
+        bool choosing = false; /* which of the games found */
+        int search = 0, key = 0; /* sgdb::State */
+        porpoise::sgdb::Listing list;
+        unsigned seen = 0;
+        bool taking = false; /* the chosen one is downloading */
+        int taking_kind = 0;
+        std::string note;
+        struct Small
+        {
+            Texture *tex = nullptr;
+            double at = 0; /* when it was last drawn */
+        };
+        std::map<std::string, Small> small;
+        std::string url; /* the phone's page */
+        Texture *qr = nullptr;
+        double url_at = -10;
+        bool phone = false;
+    };
+    ArtSearch find_;
+    void open_art_search(int part);
+    void art_search_name();
+    int art_source_ = -1; /* sgdb::Source, where the player looked last */
+    void open_art_key(bool from_settings);
+    void close_art_search();
+    void art_search_kind(int kind);
+    int art_part_for(int kind) const;
+    Action update_art_search(bool up, bool down, bool left, bool right);
+    void draw_art_search();
+    void draw_art_key(const CardPal &p);
+    Texture *art_small(const porpoise::sgdb::Pic &pic);
+    /* A box with a word in it and the keyboard under it, for both. */
+    /* Typing: the text in its box, what it's for under it (or what's wrong with it), and the keyboard. empty: what
+     * the box says with nothing in it. */
+    void draw_name_box(const std::string &title, const std::string &text, const std::string &hint, const Keyboard &kb, const std::string &done,
+                       const std::string &wrong = {}, const std::string &empty = {});
     std::string tile_key() const; /* the game's art goes by this: its disc ID */
     void open_tile_art();
     void close_tile_art();
@@ -2136,6 +2417,10 @@ private:
     float stick_x_ = 0, stick_y_ = 0; /* the left stick as it is */
     bool browse_images_ = false;      /* the folder browser lists pictures, for the tile art */
     void make_forwarder();
+    void ask_remove_tile(const std::string &title_id, const std::string &title);
+    void remove_tile();
+    std::string tile_going_, tile_going_name_; /* the tile being asked about */
+    std::vector<porpoise::forwarders::Tile> tiles_; /* Settings > Games lists them */
     int audio_preset_ = 0; /* Settings > Audio's Sound preset row (Settings::audio_preset) */
     int music_level_ = 0, sounds_level_ = 0; /* Settings > Interface's Menu Music and Menu Sounds rows */
     int move_choice_ = 0; /* Settings > Games' Move Porpoise's Folder row: the drive picked */

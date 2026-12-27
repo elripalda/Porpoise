@@ -120,6 +120,7 @@ constexpr std::uint32_t pad_cross = 0x004000u;
 constexpr std::uint32_t pad_square = 0x008000u;
 constexpr std::uint32_t pad_touch_pad = 0x100000u;
 constexpr std::uint32_t pad_intercepted = UINT32_C(0x80000000);
+std::atomic<bool> g_system_has_it{false}; /* player 1's controller is the system's just now (the PS menu, a pop-up) */
 
 struct PadSample
 {
@@ -998,6 +999,8 @@ State read_slot(Slot &slot)
     for (std::int32_t i = 0; i < count; ++i)
         if (newest == nullptr || g_samples[i].timestamp_us > newest->timestamp_us)
             newest = &g_samples[i];
+    if (slot.player == 0 && newest != nullptr && newest->connected)
+        g_system_has_it = (newest->buttons & pad_intercepted) != 0;
     if (newest == nullptr || !newest->connected || (newest->buttons & pad_intercepted) != 0)
         return State{}; /* off, or the system menu has the pad: release everything */
     {
@@ -1883,6 +1886,11 @@ State snapshot(int player)
 {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     return player >= 0 && player < kMaxPlayers ? g_slots[player].state : State{};
+}
+
+bool system_has_it()
+{
+    return g_system_has_it.load();
 }
 
 bool connected(int player)

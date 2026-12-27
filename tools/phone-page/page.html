@@ -164,6 +164,8 @@ pointer-events:none;box-shadow:0 10px 30px var(--cshadow)}
 <div class="sheet" id="opts"><div class="card">
  <h2 data-t="settings">Settings</h2>
  <div class="row one"><button class="main" id="cal" data-t="setup">Set Up Pointing</button></div>
+ <h3 id="playersT">Player</h3>
+ <div class="row" id="players"><button>1</button><button>2</button><button>3</button><button>4</button></div>
  <h3 data-t="sens">Sensitivity</h3>
  <div class="line"><input type="range" id="sens" min="50" max="200" step="5" value="100"><span id="sensV">100%</span></div>
  <h3 data-t="smooth">Smoothing</h3>
@@ -219,12 +221,15 @@ mask=0;sendMask();if(want&&/ 1$/.test(want))aim(.5,.5,false)});
 function hap(){try{if(navigator.vibrate)navigator.vibrate(10);else $('hap').click()}catch(e){}}
 function say(t){note.textContent=t;note.style.opacity=1;clearTimeout(noteT);noteT=setTimeout(function(){note.style.opacity=0},2800)}
 function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}}
-/* the link */
+/* the link: the player this page's code was for (/2), and who this phone is, so it comes back as the same player */
+var ask=/^\/[1-4]$/.test(location.pathname)?+location.pathname.charAt(1):0,id=store('porpoise-id');
+if(!/^[0-9a-f]{16}$/.test(id||'')){id='';for(var q=0;q<16;q++)id+=Math.floor(Math.random()*16).toString(16);store('porpoise-id',id)}
+function who(){var b=document.querySelectorAll('#players button');for(var i=0;i<4;i++)b[i].className=i===player?'main':''}
 function lights(){var l=document.querySelectorAll('#leds i');for(var i=0;i<4;i++)l[i].className=i===player?'on':''}
-function open(){ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws');
+function open(){ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws?p='+ask+'&id='+id);
 ws.onopen=function(){$('link').className='on';last='';sentMask=-1;sendMask();awake()};
 ws.onmessage=function(m){var d=String(m.data);if(d.charAt(0)==='i'){player=parseInt(d.slice(2),10);
-$('who').textContent=T('player',{n:player+1});lights()}
+$('who').textContent=T('player',{n:player+1});ask=player+1;try{history.replaceState(null,'','/'+ask)}catch(e){}lights();who();say(T('player',{n:player+1}))}
 else if(d.charAt(0)==='o'){var was=hold;hold=parseInt(d.slice(2),10)||0;
 /* a game that holds the Remote sideways turns it; one that doesn't turns it back */
 if(hold===2&&was!==2){userSide=true;size()}else if(hold===1&&game===2){userSide=false;size()}if(hold)game=hold}else if(d==='full'){full=true;say(T('full'))}
@@ -330,6 +335,8 @@ $('cal').onclick=$('guideCal').onclick=function(){$('guide').classList.remove('s
 wantMotion(function(){calibrating=true;step=0;cap=[];$('calib').classList.add('show');calShow()})};
 $('calCancel').onclick=calEnd;$('calNext').onclick=calStep;
 /* ---- the rest ---- */
+$('playersT').textContent=T('player',{n:''}).trim();
+Array.prototype.forEach.call(document.querySelectorAll('#players button'),function(b,i){b.onclick=function(){if(ready()&&i!==player)ws.send('g '+(i+1))}});
 $('help').onclick=function(){$('guide').classList.add('show')};$('guideClose').onclick=function(){$('guide').classList.remove('show')};
 $('trustLink').onclick=function(e){e.preventDefault();$('guide').classList.remove('show');$('trust').classList.add('show')};
 $('trustClose').onclick=function(){$('trust').classList.remove('show')};

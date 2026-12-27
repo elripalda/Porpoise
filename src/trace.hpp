@@ -13,9 +13,9 @@
  *
  * So each step appends one line to /app0/trace.txt. Appending rather than
  * overwriting matters - the sequence is the information, and a file per step
- * cannot show order if the program dies between two writes. The file is opened,
- * written and closed on every call so a line is on the console even if the
- * process is killed immediately afterwards.
+ * cannot show order if the program dies between two writes. Each line is one
+ * write to the file, so it is on the console even if the process is killed
+ * immediately afterwards.
  *
  * This is a development aid. It is small, it is on the title's own writable
  * folder, and it is removed when the reason for it is gone; docs/ACTIVE.md says
@@ -28,7 +28,7 @@
 namespace ps5::debug
 {
 /* Append one line to the trace file. Safe to call before anything is
- * initialised: it uses stdio only, opens on each call, and ignores every error,
+ * initialised: it opens the file on the first call and ignores every error,
  * because a trace that can fail the program it is tracing is worse than none. */
 void mark(const char *step) noexcept;
 

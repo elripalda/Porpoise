@@ -36,7 +36,7 @@ sdk="$root/.deps/native/ps5-payload-sdk"
 export PS5_PAYLOAD_SDK="$sdk"
 export PS5_CLANG=/usr/bin/clang
 
-revision=4d23cf151640eb810cb1b8e9d9fc922cf59c0b87  # libretro/dolphin master after Dolphin 2609: pipeline UID writes deferred
+revision=28d9a231d98ebafd5f75bb5c5842bc2ac1796f55  # libretro/dolphin master with Dolphin 2612 (2026-12-25)
 info_revision=5a74858ab2f7a50cebb5a6330895bc38899531c0
 info_sha=8e4e763481ba4a44fa2421c33f79a4f011d3897542528dc876dda71e4c191346
 cache="$root/.deps/downloads"

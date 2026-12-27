@@ -7,6 +7,7 @@
  * password, unlocks as PS5 toasts with the badge and the trophy sound. */
 #include "porpoise_ra.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -18,8 +19,14 @@
 #include <thread>
 #include <vector>
 
+#include "porpoise_audio.hpp"
 #include "porpoise_http.hpp"
+#include "porpoise_image.hpp"
 #include "porpoise_notify.hpp"
+#include "porpoise_paths.hpp"
+#include "porpoise_sfx.hpp"
+#include "porpoise_sound.hpp"
+#include "porpoise_tile_art.hpp"
 #include "title_threads.hpp"
 #include "trace.hpp"
 #include "ui_app_common.hpp"
@@ -33,6 +40,7 @@ namespace
 {
 using porpoise::ui::tr;
 using porpoise::ui::trf;
+using porpoise::ui::plural;
 
 constexpr const char *kServer = "https://retroachievements.org/dorequest.php";
 
@@ -171,6 +179,53 @@ void save_locked()
         else
             std::remove(tmp.c_str());
     }
+}
+
+/* ---- the account's picture (5.5) ------------------------------------------------------------ */
+
+std::atomic<bool> g_avatar_busy{false};
+
+std::string avatar_path(const std::string &user)
+{
+    std::string safe = user;
+    for (char &c : safe)
+        if (!std::isalnum(static_cast<unsigned char>(c)))
+            c = '_';
+    return safe.empty() ? std::string() : g_lists + "/user-" + safe + ".png";
+}
+
+void fetch_avatar(porpoise::http::Session &http, const std::string &user)
+{
+    const std::string path = avatar_path(user);
+    std::vector<std::uint8_t> png;
+    if (path.empty() || http.request("https://media.retroachievements.org/UserPic/" + url_encode(user) + ".png", nullptr, png,
+                                     std::size_t(1) << 20) != 200 ||
+        png.size() < 8 || png[1] != 'P' || png[2] != 'N' || png[3] != 'G')
+        return;
+    mkdir(g_lists.c_str(), 0777);
+    const std::string tmp = path + ".part";
+    if (std::FILE *f = std::fopen(tmp.c_str(), "wb"))
+    {
+        const bool ok = std::fwrite(png.data(), 1, png.size(), f) == png.size();
+        if (std::fclose(f) == 0 && ok)
+            std::rename(tmp.c_str(), path.c_str());
+        else
+            std::remove(tmp.c_str());
+    }
+}
+
+void *avatar_worker(void *arg)
+{
+    auto *user = static_cast<std::string *>(arg);
+    {
+        porpoise::http::Session http("porpoise-ra", agent().c_str());
+        if (http.init())
+            fetch_avatar(http, *user);
+        http.term();
+    }
+    delete user;
+    g_avatar_busy = false;
+    return nullptr;
 }
 
 struct Login
@@ -336,6 +391,17 @@ void *badge_worker(void *)
     }
 }
 
+/* Under g_badge_lock. */
+void start_badge_worker()
+{
+    if (g_badge_worker)
+        return;
+    pthread_t thread;
+    g_badge_worker = create_title_thread(&thread, badge_worker, nullptr) == 0;
+    if (g_badge_worker)
+        pthread_detach(thread);
+}
+
 /* Keeps the running game's list for the library and fetches badges it lacks
  * (not as the game leaves: the exit doesn't wait on downloads). */
 void refresh_now(bool fetch_badges = true)
@@ -379,13 +445,7 @@ void refresh_now(bool fetch_badges = true)
         return;
     std::lock_guard<std::mutex> lock(g_badge_lock);
     g_badges = std::move(missing);
-    if (!g_badge_worker)
-    {
-        pthread_t thread;
-        g_badge_worker = create_title_thread(&thread, badge_worker, nullptr) == 0;
-        if (g_badge_worker)
-            pthread_detach(thread);
-    }
+    start_badge_worker();
 }
 
 std::string badge_path(const std::string &url)
@@ -394,28 +454,125 @@ std::string badge_path(const std::string &url)
     return name.empty() ? std::string() : g_lists + "/badges/" + name;
 }
 
+std::atomic<int> g_sound{0}; /* set_sound */
+std::mutex g_cue_lock;
+std::vector<std::int16_t> g_cues[porpoise::sfx::CueCount];
+
+/* RetroAchievements' own, which come with Dolphin, the player's sound for each, or Porpoise's (before a game and
+ * when the setting changes: never as one unlocks). */
+void load_cues()
+{
+    static const char *const names[porpoise::sfx::CueCount] = {"start", "unlock", "complete"};
+    static const char *const theirs[porpoise::sfx::CueCount] = {"info", "unlock", "unlock"};
+    std::lock_guard<std::mutex> lock(g_cue_lock);
+    for (int i = 0; i < porpoise::sfx::CueCount; ++i)
+    {
+        const std::string base = std::string(PORPOISE_DATA) + "/sounds/achievement-" + names[i];
+        if (g_sound.load() == 1 && porpoise::sound::load_file(std::string(PORPOISE_APP "/system/dolphin-emu/Sys/Sounds/") +
+                                                                  theirs[i] + ".wav", g_cues[i], 6.0f))
+            continue;
+        if (!porpoise::sound::load_file(base + ".wav", g_cues[i], 6.0f) &&
+            !porpoise::sound::load_file(base + ".ogg", g_cues[i], 6.0f))
+            g_cues[i] = porpoise::sfx::cue(porpoise::sfx::Cue(i));
+    }
+}
+
+/* The badge a console's pop-up shows, made ready for the system: it draws the file itself, so it's a plain PNG of
+ * its own size, where the system can read it. The badge that isn't here yet (a game's first start) is fetched
+ * first of all, and waited for a little; without it, Porpoise's own icon. On the pop-ups' own thread. */
+std::string toast_picture(const std::string &url)
+{
+    namespace art = porpoise::tileart;
+    const std::string from = badge_path(url);
+    const auto here = [&from] {
+        struct stat st;
+        return !from.empty() && stat(from.c_str(), &st) == 0 && st.st_size > 0;
+    };
+    if (!here() && !from.empty() && url.rfind("https://", 0) == 0)
+    {
+        {
+            std::lock_guard<std::mutex> lock(g_badge_lock);
+            mkdir(g_lists.c_str(), 0777);
+            mkdir((g_lists + "/badges").c_str(), 0777);
+            g_badges.emplace_back(url, from);
+            start_badge_worker();
+        }
+        for (int i = 0; i < 60 && !here() && g_core.load(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    const std::string dir = "/data/porpoise/cache/pop-ups";
+    for (const char *part : {"/data/porpoise", "/data/porpoise/cache", "/data/porpoise/cache/pop-ups"})
+        mkdir(part, 0777);
+    chmod(dir.c_str(), 0777);
+    art::Layer fill;
+    fill.fit = art::Fill;
+    for (const bool own : {false, true})
+    {
+        const std::string file = own ? std::string(PORPOISE_APP "/sce_sys/icon0.png") : from;
+        const std::string to = dir + "/" + (own ? std::string("porpoise.png") : porpoise::ui::badge_file(url));
+        art::Picture src, made;
+        if ((own || here()) && art::load_picture(file, src, 1024) && art::compose(fill, src, 256, 256, false, made) &&
+            porpoise::image::write_png(to, made.px, 256, 256))
+        {
+            chmod(to.c_str(), 0777);
+            return to;
+        }
+    }
+    return "";
+}
+
+/* The last pop-up that went out, for popup_opened. */
+std::mutex g_shown_lock;
+std::string g_shown_title;
+std::chrono::steady_clock::time_point g_shown_at{};
+
 /* A popup: the console's own when its rich notifications work, else drawn by
  * Porpoise over the game (main.cpp, draw_game_toast). */
 void popup(const std::string &caption, const std::string &title, const std::string &text, const std::string &image,
-           porpoise::notify::Sound sound, bool trophy)
+           porpoise::notify::Sound sound, bool trophy, int cue, const std::string &console_line = "")
 {
+    /* The console's own looks as its trophies do: the badge, a small line, the name under it. Opened with the PS
+     * button, it has a way back into the game, where its achievements come up (popup_opened). */
+    porpoise::notify::Extras extras;
+    extras.picture = [image] { return toast_picture(image); };
+    extras.action = porpoise::ui::title_case(tr("View Achievements"));
+    extras.link = "psgm:play?id=PPSA99764";
+    extras.shown = [of = cue == porpoise::sfx::CueUnlock ? title : std::string()] {
+        std::lock_guard<std::mutex> lock(g_shown_lock);
+        g_shown_title = of;
+        g_shown_at = std::chrono::steady_clock::now();
+    };
+    const std::string line = console_line.empty() ? text : console_line;
+    const bool gold = trophy;
     const int state = porpoise::notify::rich_state();
+    /* One sound for each: the console's with its own pop-ups, unless the player chose another (or none). Then the
+     * pop-up is a quiet one, and not in the Trophies channel, which has a sound of its own. */
+    const int mode = g_sound.load();
+    if (mode != 0)
+    {
+        sound = porpoise::notify::Sound::Silent;
+        trophy = false;
+        if (mode != 3 && state != 0)
+            play_cue(cue);
+    }
     if (state == 1)
     {
-        porpoise::notify::rich(title, text, image, sound, trophy);
+        porpoise::notify::rich_with(title, line, sound, trophy, std::move(extras));
         return;
     }
-    GameToast toast{caption, title, text, badge_path(image), trophy};
+    /* The popup Porpoise draws brings its sound as it appears (take_game_toast). */
+    GameToast toast{caption, title, text, badge_path(image), gold, mode == 3 || (mode != 0 && state != 0) ? -1 : cue};
     if (state < 0)
     {
         /* Not known yet whether the console's own toasts work: try them, and
          * draw it over the game if they don't (issue #55: the first popup of a
          * session came out as a plain notification). */
-        porpoise::notify::rich_or(title, text, image, sound, trophy, [toast] {
+        extras.fallback = [toast] {
             std::lock_guard<std::mutex> lock(g_toast_lock);
             if (g_toasts.size() < 16)
                 g_toasts.push_back(toast);
-        });
+        };
+        porpoise::notify::rich_with(title, line, sound, trophy, std::move(extras));
         return;
     }
     std::lock_guard<std::mutex> lock(g_toast_lock);
@@ -479,20 +636,22 @@ void core_event(int kind, const char *title, const char *text, const char *image
         g_dirty = true;
         popup("RetroAchievements", t,
               trf("RetroAchievements: {done} of {total} unlocked", {{"done", std::to_string(a)}, {"total", std::to_string(b)}}),
-              pic, Sound::Default, false);
+              pic, Sound::Default, false, porpoise::sfx::CueStart);
         break;
     case Unlocked:
         if (!g_core.load())
             break;
         g_dirty = true;
-        popup(tr("Achievement unlocked"), t, x, pic, Sound::Trophy, true);
+        popup(tr("Achievement unlocked"), t, x, pic, Sound::Trophy, true, porpoise::sfx::CueUnlock,
+              a > 0 ? tr("Achievement Unlocked") + "  \xE2\x80\xA2  " + plural((long long)a, "1 point", "{n} points")
+                    : tr("Achievement Unlocked"));
         break;
     case Completed:
         if (!g_core.load())
             break;
         g_dirty = true;
         popup(tr("Game completed"), trf("{game} completed", {{"game", t}}), tr("Every achievement unlocked"), pic,
-              Sound::Platinum, true);
+              Sound::Platinum, true, porpoise::sfx::CueComplete);
         break;
     case NoAchievements:
         porpoise::notify::rich(tr("No RetroAchievements for this game"),
@@ -555,7 +714,27 @@ void init(const std::string &data_dir)
 Account account()
 {
     std::lock_guard<std::mutex> lock(g_lock);
-    return g_account;
+    Account a = g_account;
+    if (a.signed_in)
+        a.avatar = avatar_path(a.user);
+    return a;
+}
+
+void want_avatar()
+{
+    const Account a = account();
+    struct stat st;
+    if (!a.signed_in || g_core.load() || (stat(a.avatar.c_str(), &st) == 0 && st.st_size > 0) || g_avatar_busy.exchange(true))
+        return;
+    auto *user = new std::string(a.user);
+    pthread_t thread;
+    if (create_title_thread(&thread, avatar_worker, user) != 0)
+    {
+        delete user;
+        g_avatar_busy = false;
+        return;
+    }
+    pthread_detach(thread);
 }
 
 bool begin_login(const std::string &user, const std::string &password)
@@ -596,6 +775,50 @@ void logout()
     ps5::debug::mark("ra: signed out");
 }
 
+const char *user_agent()
+{
+    return agent().c_str();
+}
+
+bool signed_in_as(std::string &user, std::string &token)
+{
+    std::lock_guard<std::mutex> lock(g_lock);
+    if (!g_account.signed_in)
+        return false;
+    user = g_account.user;
+    token = g_token;
+    return true;
+}
+
+bool popup_opened(bool system_has_pad, std::string &title)
+{
+    /* The PS button while a pop-up is up opens it, and the system has the controller until the player is done
+     * with it: once it's back, they get to see what it was about. */
+    static bool had = false, opened = false;
+    static std::string about;
+    static std::chrono::steady_clock::time_point since;
+    const auto now = std::chrono::steady_clock::now();
+    const bool taken = system_has_pad && !had, given = !system_has_pad && had;
+    had = system_has_pad;
+    if (taken)
+    {
+        std::lock_guard<std::mutex> lock(g_shown_lock);
+        const auto age = now - g_shown_at;
+        opened = g_shown_at.time_since_epoch().count() != 0 && age > std::chrono::milliseconds(300) && age < std::chrono::seconds(10);
+        since = now;
+        if (opened)
+        {
+            about = g_shown_title;
+            g_shown_at = {};
+        }
+    }
+    if (!given || !opened)
+        return false;
+    opened = false;
+    title = about;
+    return now - since < std::chrono::seconds(60);
+}
+
 bool take_game_toast(GameToast &out)
 {
     std::lock_guard<std::mutex> lock(g_toast_lock);
@@ -606,9 +829,32 @@ bool take_game_toast(GameToast &out)
     return true;
 }
 
+void set_sound(int mode)
+{
+    mode = std::clamp(mode, 0, 3);
+    if (g_sound.exchange(mode) != mode && mode != 3)
+        load_cues();
+}
+
+void play_cue(int cue)
+{
+    if (cue < 0 || cue >= porpoise::sfx::CueCount)
+        return;
+    std::vector<std::int16_t> frames;
+    {
+        std::lock_guard<std::mutex> lock(g_cue_lock);
+        if (g_cues[cue].empty())
+            g_cues[cue] = porpoise::sfx::cue(porpoise::sfx::Cue(cue));
+        frames = g_cues[cue];
+    }
+    porpoise::audio::play_over(std::move(frames));
+}
+
 void prepare_game(const std::string &disc_id)
 {
     g_disc_id = disc_id;
+    if (g_sound.load() != 3)
+        load_cues();
 }
 
 void pump()

@@ -201,6 +201,14 @@ Language language()
     return g_lang;
 }
 
+const char *language_tag()
+{
+    static const char *const kTags[kLanguages] = {"en", "es", "fr", "pt", "it", "ja", "es-419", "pt-BR", "de",
+                                                  "nl", "pl", "ru", "zh-Hans", "zh-Hant", "ko", "tr", "sv"};
+    const int i = int(g_lang);
+    return kTags[i >= 0 && i < kLanguages ? i : 0];
+}
+
 const char *language_choice(int setting)
 {
     static std::string system;
@@ -305,7 +313,8 @@ std::string title_case(const std::string &text)
             bool small = false;
             for (const char *k : kSmall)
                 small = small || word == k;
-            if ((first || !small) && out[i] >= 'a' && out[i] <= 'z')
+            const bool last = out.find_first_not_of(' ', j) == std::string::npos; /* ("Sign In") */
+            if ((first || last || !small) && out[i] >= 'a' && out[i] <= 'z')
                 out[i] = char(out[i] - 'a' + 'A');
             first = false;
         }

@@ -184,6 +184,8 @@ void App::draw_cover_flow(double time)
             float x, s, yaw;
             layout(k, x, s, yaw);
             const float a = std::fabs(k);
+            if (pass == 1 && i == selected_ && gl_back_ > 0.001f && screen_ == Screen::Main)
+                continue; /* (its box is still flying back here from Details) */
             const float alpha = std::clamp(1.0f - (a - 3.0f), 0.0f, 1.0f);
             const bool focused = i == selected_ && a < 0.5f;
             const float lift = focused ? (lift_ * 6.0f) : 0.0f;
@@ -244,7 +246,7 @@ void App::draw_wheel(double time)
 /* One disc: its label art (or a silver disc printed with the cover), the
  * hub, a spinning sheen. spin turns it in its plane; yaw turns it in the
  * room. */
-void App::draw_disc(Game *game, float cx, float cy, float d, float spin, float yaw, float alpha, bool focused)
+void App::draw_disc(Game *game, float cx, float cy, float d, float spin, float yaw, float alpha)
 {
     Gfx &g = *g_;
     auto corners = [&](float size, Corner out[4]) {
@@ -254,8 +256,6 @@ void App::draw_disc(Game *game, float cx, float cy, float d, float spin, float y
         for (int i = 0; i < 4; ++i)
             out[i] = project(cx, cy, pts[i][0] * c - pts[i][1] * s, pts[i][0] * s + pts[i][1] * c, yaw);
     };
-    if (focused)
-        g.blob(cx, cy, d * 1.5f, d * 1.5f, rgba(0x5CD3FF, 0.18f * alpha));
     /* A soft shadow below. */
     g.blob(cx, cy + d * 0.52f, d * 0.9f, d * 0.12f, rgba(0x000000, 0.45f * alpha));
 
@@ -329,14 +329,13 @@ void App::draw_disc_flow(double time)
             const float d = 250.0f + 160.0f * (1.0f - a) * std::min(1.0f, lift_ * 1.4f);
             const float dx = kCx + 130.0f * out + side * a * (480.0f - 130.0f * out);
             const float dy = kCy + 10.0f + 30.0f * a;
-            draw_disc(game, dx, dy, d, spin * out + (1.0f - out) * (spin * 0.25f + float(i)), side * 0.55f * a, 1.0f,
-                      i == selected_ && a < 0.5f);
+            draw_disc(game, dx, dy, d, spin * out + (1.0f - out) * (spin * 0.25f + float(i)), side * 0.55f * a, 1.0f);
             continue;
         }
         const float x = kCx + side * (480.0f + (a - 1.0f) * 250.0f);
         const float d = std::max(150.0f, 250.0f - (a - 1.0f) * 22.0f);
         const float alpha = std::clamp(1.0f - (a - 4.0f), 0.0f, 1.0f);
-        draw_disc(game, x, kCy + 40, d, spin * 0.25f + float(i), side * 0.55f, alpha, false);
+        draw_disc(game, x, kCy + 40, d, spin * 0.25f + float(i), side * 0.55f, alpha);
     }
 }
 
@@ -453,8 +452,11 @@ void App::draw_case_model(Game &game, float cx, float cy, float w, float h, floa
     const int base = (wii ? 4 : 0) | (back_seen ? 8 : 0) | (wii ? 16 : 0);
     float rect[4], uv[4];
     bounds(-hw, hw, 3.0f, rect);
+    rect[0] = std::max(rect[0], box_from_);
+    rect[2] = std::min(rect[2], box_to_);
     cover_uv(face, half_w * 2 - 5.6f, 183.0f, uv);
-    g.case3d(face, rect, cx, cy, mm, half_w, half_d, yaw, kVpX - cx, kVpY - cy, kFocal, base, shell, lit, face ? uv : nullptr);
+    if (rect[2] > rect[0])
+        g.case3d(face, rect, cx, cy, mm, half_w, half_d, yaw, kVpX - cx, kVpY - cy, kFocal, base, shell, lit, face ? uv : nullptr);
     if (front_seen && !cover)
         draw_mark(cx, cy - h * 0.12f, w * 0.42f, with_alpha(rgba(0x6FD8FF), 0.9f * alpha));
     if (back_seen && !back_art)
@@ -468,8 +470,11 @@ void App::draw_case_model(Game &game, float cx, float cy, float w, float h, floa
     if (spine_seen)
     {
         bounds(-hw, -hw + 3.0f / mm, 2.0f, rect);
+        rect[0] = std::max(rect[0], box_from_);
+        rect[2] = std::min(rect[2], box_to_);
         const float spine_uv[4] = {0.035f, 0.0f, 0.965f, 1.0f};
-        g.case3d(spine_art, rect, cx, cy, mm, half_w, half_d, yaw, kVpX - cx, kVpY - cy, kFocal, base | 1, shell, lit,
+        if (rect[2] > rect[0])
+            g.case3d(spine_art, rect, cx, cy, mm, half_w, half_d, yaw, kVpX - cx, kVpY - cy, kFocal, base | 1, shell, lit,
                  spine_art ? spine_uv : nullptr);
         if (!spine_art)
         {

@@ -185,16 +185,19 @@ void App::make_forwarder()
     if (!game_for_)
         return;
     porpoise::forwarders::Options o;
-    o.title = game_for_->title;
     o.game_path = game_for_->path;
     o.cover_path = lib_->cover_path(*game_for_);
     o.game_id = tile_key();
     o.art = porpoise::tileart::load(data_dir_, o.game_id);
+    o.title = o.art.title.empty() ? game_for_->title : o.art.title;
     o.exit_after_game = fwd_exit_;
     o.vrr = settings_->refresh_mode == 1;
     const porpoise::forwarders::Result r = porpoise::forwarders::make(data_dir_, o);
     if (r.ok)
         open_dialog(DialogKind::Info, tr("Home screen tile made"),
+                    (r.logo == 1   ? tr("Its logo appears on its own a few seconds after you install it.") + "\n"
+                     : r.logo == 2 ? tr("Its logo needs the ELF loader, which didn't answer. Porpoise tries again each time it starts.") + "\n"
+                                   : std::string()) +
                     trf("It's in {folder}. Install it with ShadowMountPlus (or the way you install homebrew) to see "
                         "it on the home screen; it opens Porpoise straight into {game}. Close Porpoise before you open "
                         "the tile. Made it again later? Install it again to see the new art.",
@@ -206,6 +209,41 @@ void App::make_forwarder()
     const int row = settings_row_;
     build_game_settings();
     settings_row_ = std::clamp(row, 0, int(rows_.size()) - 1);
+}
+
+void App::ask_remove_tile(const std::string &title_id, const std::string &title)
+{
+    tile_going_ = title_id;
+    tile_going_name_ = title;
+    open_dialog(DialogKind::RemoveTile, tr("Remove This Tile?"),
+                trf("{game}'s tile goes from the home screen, and its folder in /data/homebrew with it, so it doesn't come "
+                    "back. The game, its saves and its settings stay.",
+                    {{"game", title}}),
+                tr("Remove"), true);
+}
+
+void App::remove_tile()
+{
+    const porpoise::forwarders::Removal r = porpoise::forwarders::remove(data_dir_, tile_going_);
+    if (!r.ok)
+        open_dialog(DialogKind::Info, tr("The tile couldn't be removed"), trf("Reason: {reason}", {{"reason", r.error}}), "");
+    else if (r.sent)
+        open_dialog(DialogKind::Info, tr("Tile Removed"), tr("It leaves the home screen in a few seconds."), "");
+    else
+        open_dialog(DialogKind::Info, tr("Tile Removed"),
+                    tr("Its folder is gone, so it won't come back. The ELF loader didn't answer, so the tile is still on the "
+                       "home screen. Delete it there, or leave it: Porpoise takes it off the next time it starts with the "
+                       "loader on."),
+                    "");
+    sfx(r.ok ? Sound::LaunchGame : Sound::MovingTab);
+    const int row = settings_row_;
+    if (screen_ == Screen::GameSettings)
+        build_game_settings();
+    else
+        build_settings();
+    settings_row_ = std::clamp(row, 0, std::max(0, int(rows_.size()) - 1));
+    while (settings_row_ > 0 && rows_[std::size_t(settings_row_)].header)
+        --settings_row_;
 }
 
 void App::run_diagnostic()
@@ -624,7 +662,7 @@ void App::add_game_rows(Settings &t, bool per_game)
 #ifndef PORPOISE_DESKTOP
     toggle("frame_gen", "Frame Generation (beta)",
            "Makes a frame between each two of the game's: a 30 fps game is shown at 60, and at 120 Hz (see "
-           "Display) a 60 fps game at 120. Adds a little lag and can smear fast motion. Needs V-Sync, or Refresh Rate set to VRR.",
+           "Display) a 60 fps game at 120. Adds a little lag and can smear fast motion. Needs V-Sync on.",
            &t.frame_gen);
     toggle("fg_steady30", "Steady 30 FPS",
            "With Frame Generation on, the game's own frames are shown at an even 30 a second and frame generation "
@@ -654,6 +692,11 @@ void App::add_game_rows(Settings &t, bool per_game)
         r.action = kRowImportLossless;
         rows_.push_back(r);
     }
+    choice("fg_multiplier", "Frame Generation Rate",
+           "How many frames are shown for each of the game's. On a 120 Hz TV, 4x takes a 30 fps game to 120 and 3x a "
+           "20 fps one to 60. A 60 fps game gets 120 with any of them. More frames cost the GPU more, so lower the "
+           "internal resolution if the game slows down. Lossless Scaling always makes 2x.",
+           &t.fg_multiplier, 0, {"2x", "Up to 3x", "Up to 4x"});
     choice("fg_flow", "Frame Generation Quality",
            "How closely Frame Generation follows motion. Best looks at every pixel. Fast looks at half as many, which "
            "costs the GPU much less and is hard to tell apart at 4K. Auto: Fast above 1440p, Best below; Best always on a PS5 Pro.",
@@ -677,9 +720,9 @@ void App::add_game_rows(Settings &t, bool per_game)
         SettingRow r;
         r.section = section;
         r.key = "border";
-        r.label = tr("Border");
-        r.help = tr("Fills the bars beside a 4:3 picture (widescreen off). Add your own 1920x1080 PNGs to "
-                    "/data/porpoise/borders.");
+        r.label = tr("Side Panels");
+        r.help = tr("What fills the bars beside a 4:3 picture: wood, old TVs, arcade cabinets, Porpoise's own. They show "
+                    "with Widescreen off. For your own, put 1920x1080 PNGs in /data/porpoise/borders.");
         border_names_.clear();
         border_choice_ = 0;
         for (const porpoise::borders::Border &b : porpoise::borders::list())
@@ -727,7 +770,7 @@ void App::add_game_rows(Settings &t, bool per_game)
            &t.fps_position, 0, {"Top Left", "Top Center", "Top Right", "Bottom Left", "Bottom Center", "Bottom Right"});
     toggle("vsync", "V-Sync",
            "Shows every frame on the TV's own refresh, for the smoothest motion. Off times frames with Porpoise's "
-           "own clock instead.",
+           "own clock instead. Frame Generation needs it on.",
            &t.vsync);
 
     if (!per_game)
@@ -765,7 +808,8 @@ void App::add_game_rows(Settings &t, bool per_game)
            &t.screen_filter, 0,
            {"Smooth", "Sharp", "Sharpen (CAS)", "CRT", "Arcade CRT", "VHS", "Soft VHS", "8-Bit", "Pocket", "Scanlines",
             "Shadow Mask", "LCD", "FSR 1", "16-Bit", "NTSC Composite", "Aperture Grille", "Smooth Edges (FXAA)",
-            "Smooth Edges + Sharpen", "FSR 1 + Smooth Edges"});
+            "Smooth Edges + Sharpen", "FSR 1 + Smooth Edges", "CRT Pi", "CRT Lottes", "Studio Monitor", "Living Room TV",
+            "Comic", "Painting", "Cinema", "Noir", "Newsprint", "Black-and-White TV"});
     rows_.back().help += " " + tr("FSR 1: AMD's upscaler brings the game's picture up to the TV's resolution with "
                                   "clean edges; Filter Strength sets its sharpening. Best with an internal resolution "
                                   "below the output's.") +
@@ -1218,6 +1262,10 @@ void App::add_game_rows(Settings &t, bool per_game)
            "The Wii's own 16:9 setting, which Wii games follow. Off: 4:3.", &t.wii_widescreen);
     toggle("pal60", "PAL Games at 60 Hz",
            "European Wii games run at 60 Hz, as a Wii set to EURGB60 does. Off: 50 Hz.", &t.pal60);
+    toggle("region_free", "Allow Mismatched Regions",
+           "Keeps your System Language for a game from another region. Off: the game gets a language its own region has. "
+           "Some games need it off to start.",
+           &t.region_free);
     choice("sensor_bar", "Sensor Bar", "Where the Wii is told its sensor bar sits.", &t.sensor_bar, 0,
            {"Below the TV", "Above the TV"});
     if (!per_game)
@@ -1458,10 +1506,48 @@ void App::build_settings()
         r.values = {ra.signed_in ? ra.user : tr("Sign in\xE2\x80\xA6")};
         r.action = kRowAccount;
         rows_.push_back(r);
+        choice("ra_sound", "Achievement Sounds",
+               "The sound an achievement makes: the PS5's, as its own trophies do, RetroAchievements' or Porpoise's. "
+               "For sounds of your own, choose Porpoise and put achievement-unlock.wav, achievement-complete.wav or "
+               "achievement-start.wav in /data/porpoise/sounds.",
+               &draft_.ra_sound, {"PS5", "RetroAchievements", "Porpoise", "Off"});
+    }
+#endif
+
+#if !defined(PORPOISE_DESKTOP) || defined(PORPOISE_HOST_PREVIEW)
+    tiles_ = porpoise::forwarders::all();
+    if (!tiles_.empty())
+    {
+        /* Every game's home screen tile, to take away the ones not wanted. */
+        header("Home Screen Tiles");
+        for (std::size_t i = 0; i < tiles_.size(); ++i)
+        {
+            SettingRow r;
+            r.section = section;
+            r.label = tiles_[i].title.empty() ? tiles_[i].title_id : tiles_[i].title;
+            r.help = tr("Takes the tile off the home screen and deletes its folder in /data/homebrew, so it doesn't come back. "
+                        "The game, its saves and its settings stay.");
+            r.values = {tr("Remove\xE2\x80\xA6")};
+            r.action = kRowRemoveTile;
+            r.folder = int(i);
+            rows_.push_back(r);
+        }
     }
 #endif
 
     header("Downloads");
+#if !defined(PORPOISE_DESKTOP) || defined(PORPOISE_HOST_PREVIEW)
+    {
+        SettingRow r;
+        r.section = section;
+        r.label = "SteamGridDB";
+        r.help = tr("Icons, banners, backdrops and logos for home screen tiles, from SteamGridDB's community. It needs "
+                    "your own API key, free with an account there. Porpoise sends it to SteamGridDB only.");
+        r.values = {porpoise::sgdb::have_key() ? trf("Key {end}", {{"end", "\xE2\x80\xA6" + porpoise::sgdb::key_tail()}}) : tr("Add Key\xE2\x80\xA6")};
+        r.action = kRowArtKey;
+        rows_.push_back(r);
+    }
+#endif
     toggle("download_covers", "Download Covers",
            "Box art from GameTDB.com, saved in /data/porpoise/covers. Needs the console online.",
            &draft_.download_covers);
@@ -1854,6 +1940,9 @@ void App::build_settings()
     info("PS5 Toolchain", "ps5-payload-sdk", "John T\xC3\xB6rnblom's ps5-payload-sdk (GPL v3) and its PS5 ports.");
     info("Inspired By", "PS5SX2, ProsperoEden", "PS5 homebrew front ends that showed the way.");
     info("Box Art and Info", "GameTDB.com", "Covers, disc art and game details from GameTDB.com and its contributors.");
+    info("Home Screen Art", "SteamGridDB, LaunchBox",
+         "Art from SteamGridDB.com, the LaunchBox Games Database and their communities, for home screen tiles. The logos "
+         "follow Art Swap by Gary Riches.");
     info("Fonts", "Nunito, Noto Sans",
          "Nunito; Noto Sans JP, SC, TC and KR; M PLUS 1; JetBrains Mono; VT323; Doto; Exo 2; and Lora (as Porpoise "
          "Serif). All under the SIL Open Font License.");
@@ -1935,7 +2024,7 @@ void App::build_game_settings()
     /* The saved setups belong to This Game: before the Home Screen section,
      * or moving down stopped at that header and never reached them. */
     add_setup_rows(true);
-#ifndef PORPOISE_DESKTOP
+#if !defined(PORPOISE_DESKTOP) || defined(PORPOISE_HOST_PREVIEW)
     if (game_for_ && !sandboxed_)
     {
         /* Its own home screen tile (porpoise_forwarders): no settings of the
@@ -1947,9 +2036,8 @@ void App::build_game_settings()
         SettingRow artrow;
         artrow.section = "Home Screen";
         artrow.label = tr("Tile Art");
-        artrow.help = tr("The tile's icon and the background behind it, seen as the home screen shows them: the "
-                         "cover, a screenshot, a title screen or your own picture, cropped and zoomed, or whole "
-                         "over a blur, white, black or Porpoise's pattern.");
+        artrow.help = tr("The tile's icon, the background behind it and the logo on its page, seen as the home screen "
+                         "shows them: the cover, a screenshot, art from SteamGridDB and LaunchBox, or your own pictures.");
         artrow.values = {tr("Edit\xE2\x80\xA6")};
         artrow.action = kRowTileArt;
         rows_.push_back(artrow);
@@ -1960,7 +2048,8 @@ void App::build_game_settings()
         ex.values = {tr("Off"), tr("On")};
         ex.bool_value = &fwd_exit_;
         rows_.push_back(ex);
-        const bool made = !porpoise::forwarders::existing(data_dir_, game_for_->path).empty();
+        const std::string tile = porpoise::forwarders::existing(data_dir_, game_for_->path);
+        const bool made = !tile.empty();
         SettingRow add;
         add.section = "Home Screen";
         add.label = tr(made ? "Update Its Home Screen Tile" : "Add to Home Screen");
@@ -1970,10 +2059,23 @@ void App::build_game_settings()
         add.values = {tr(made ? "Update\xE2\x80\xA6" : "Add\xE2\x80\xA6")};
         add.action = kRowForwarder;
         rows_.push_back(add);
+        if (made)
+        {
+            SettingRow away;
+            away.section = "Home Screen";
+            away.label = tr("Remove Its Home Screen Tile");
+            away.help = tr("Takes the tile off the home screen and deletes its folder in /data/homebrew, so it doesn't come back. "
+                           "The game, its saves and its settings stay.");
+            away.values = {tr("Remove\xE2\x80\xA6")};
+            away.action = kRowRemoveTile;
+            away.folder = -1;
+            rows_.push_back(away);
+        }
     }
 #endif
     add_game_rows(game_, true);
     add_recommended_rows();
+    add_mod_rows();
     add_cheat_rows();
     consolidate_rows(true);
     settle_settings_row();
@@ -2000,6 +2102,61 @@ void App::add_setup_rows(bool per_game)
         r.values = {su.from.empty() ? tr("Use") : su.from};
         r.action = kRowUseSetup;
         r.setup = i;
+        rows_.push_back(r);
+    }
+}
+
+/* 5.5: the game's Riivolution mods (porpoise_mods): Use Mods, then a row for
+ * each option its mods have, with the choices their makers gave them. */
+void App::add_mod_rows()
+{
+    if (!game_for_ || game_for_->id.size() != 6 || !game_for_->kind.empty())
+        return;
+    const std::string dir = data_dir_ + "/mods";
+    if (mods_for_ != game_for_->id)
+    {
+        mods_ = porpoise::mods::load(dir, game_for_->id);
+        mods_for_ = game_for_->id;
+    }
+    SettingRow h;
+    h.section = "Mods";
+    h.header = true;
+    rows_.push_back(h);
+    const std::string where = tr("Mods made for Riivolution go in /data/porpoise/mods, each in a folder of its own, as they "
+                                 "would go on an SD card. Your game's file isn't changed.");
+    SettingRow use;
+    use.section = "Mods";
+    use.key = "mods";
+    use.help = where;
+    if (mods_.options.empty())
+    {
+        use.label = tr("None for This Game");
+        use.values = {""};
+        rows_.push_back(use);
+        return;
+    }
+    use.label = tr("Use Mods");
+    use.values = {tr("Off"), tr("On")};
+    use.bool_value = &mods_.on;
+    rows_.push_back(use);
+    if (!mods_.on)
+        return;
+    /* (a name of its own for each mod when there are several) */
+    bool several = false;
+    for (const porpoise::mods::Option &o : mods_.options)
+        several |= o.xml != mods_.options.front().xml;
+    for (std::size_t i = 0; i < mods_.options.size() && i < 60; ++i)
+    {
+        porpoise::mods::Option &o = mods_.options[i];
+        SettingRow r;
+        r.section = "Mods";
+        r.key = "mods";
+        r.label = several ? o.mod + ": " + o.name : o.name.empty() ? o.mod : o.name;
+        r.help = trf("From the mod {name}. Changes apply the next time the game starts.", {{"name", o.mod}});
+        r.values = {tr("Off")};
+        for (std::size_t c = 0; c < o.choices.size(); ++c)
+            r.values.push_back(o.choices[c].empty() ? trf("Choice {n}", {{"n", std::to_string(c + 1)}}) : o.choices[c]);
+        r.int_value = &o.choice;
         rows_.push_back(r);
     }
 }
@@ -2061,7 +2218,7 @@ void App::add_cheat_rows()
     {
         SettingRow r;
         r.section = section;
-        r.label = tr("None for this game");
+        r.label = tr("None for This Game");
         r.help = trf("Dolphin lists none for this game. Your own codes go in /data/porpoise/cheats/{id}.ini.",
                      {{"id", game_for_->id.empty() ? std::string("<ID>") : game_for_->id}});
         r.values = {""};
@@ -2250,7 +2407,7 @@ void App::add_recommended_rows()
     {
         SettingRow r;
         r.section = "Auto Boost";
-        r.label = tr("Runs as it is");
+        r.label = tr("Runs as It Is");
         r.help = tr("This game needs no Auto Boost: Dolphin lists no fixes for it, and Porpoise's own settings "
                     "already run it as tested. The list grows as games are tested.");
         r.values = {""};
@@ -2285,7 +2442,7 @@ void App::consolidate_rows(bool per_game)
         std::vector<const char *> parts;
     };
     static const std::vector<TabParts> kMain = {
-        {"Games", {"Games", "Downloads", "Storage"}},
+        {"Games", {"Games", "Downloads", "Storage", "Home Screen Tiles"}},
         {"Video and Graphics", {"Video", "Graphics", "Textures"}},
         {"Enhancements", {"Enhancements", "Emulation"}}, /* 5.1: its own tab: the picture first, then Riptide Boost and the clock */
         {"Audio", {"Audio"}},
@@ -2302,6 +2459,7 @@ void App::consolidate_rows(bool per_game)
         {"Enhancements", {"Enhancements", "Emulation"}},
         {"Auto Boost", {"Auto Boost"}},
         {"Home Screen", {"Home Screen"}},
+        {"Mods", {"Mods"}},
         {"Cheats and Patches", {"Cheats and Patches"}},
         {"Audio", {"Audio"}},
         {"Controls", {"Controls", "Wii Remote"}},
@@ -2531,6 +2689,7 @@ int App::first_row_of(const std::string &section) const
 void App::open_game_settings(Game &g)
 {
     game_for_ = &g;
+    mods_for_.clear(); /* (the folder looked at again) */
     game_ = *settings_;
     const std::string path = game_settings_path(g);
     game_.load(path, true);
@@ -2556,6 +2715,45 @@ void App::close_game_settings()
 
 /* ---- changing ------------------------------------------------------------------------------ */
 
+/* 5.5: Frame Generation only runs with V-Sync. Turning V-Sync off with it on, or it on without
+ * V-Sync, asks what to do about the other. */
+void App::ask_vsync(bool vsync_changed)
+{
+    const Settings &t = screen_ == Screen::GameSettings && game_for_ ? game_ : draft_;
+    if (t.vsync || !t.frame_gen)
+        return;
+    ask_vsync_off_ = vsync_changed;
+    if (vsync_changed)
+        open_dialog(DialogKind::VsyncFrameGen, tr("Turn Off V-Sync?"),
+                    tr("Frame Generation is on, and it needs V-Sync. If you turn V-Sync off, Frame Generation turns off too."),
+                    tr("Turn Both Off"));
+    else
+        open_dialog(DialogKind::VsyncFrameGen, tr("Turn On V-Sync Too?"),
+                    tr("Frame Generation needs V-Sync, and it's off. Turn it on, or Frame Generation can't run."),
+                    tr("Turn Both On"));
+    dialog_.no = vsync_changed ? tr("Keep V-Sync On") : tr("Cancel");
+    dialog_.choice = 1;
+}
+
+void App::answer_vsync(bool yes)
+{
+    const bool per_game = screen_ == Screen::GameSettings && game_for_;
+    Settings &t = per_game ? game_ : draft_;
+    /* Turning V-Sync off: both off, or V-Sync back on. Turning Frame Generation on: both on, or it
+     * back off. */
+    const char *key = ask_vsync_off_ == yes ? "frame_gen" : "vsync";
+    if (ask_vsync_off_ == yes)
+        t.frame_gen = false;
+    else
+        t.vsync = true;
+    if (per_game)
+    {
+        if (std::find(game_keys_.begin(), game_keys_.end(), key) == game_keys_.end())
+            game_keys_.push_back(key);
+        set_own_count();
+    }
+}
+
 void App::change_setting(int dir)
 {
     SettingRow &r = rows_[std::size_t(settings_row_)];
@@ -2576,6 +2774,16 @@ void App::change_setting(int dir)
             *r.int_value = std::clamp(*r.int_value + dir, r.min, r.min + n - 1);
         if (r.text_value && r.int_value == &border_choice_)
             *r.text_value = border_names_[std::size_t(std::clamp(border_choice_, 0, int(border_names_.size()) - 1))];
+    }
+    if (r.key == "mods" && screen_ == Screen::GameSettings && game_for_)
+    {
+        /* Kept at once, in a file of the mods folder: nothing of Porpoise's to apply. */
+        porpoise::mods::save(data_dir_ + "/mods", game_for_->id, mods_);
+        const int row = settings_row_;
+        if (r.bool_value)
+            build_game_settings();
+        settings_row_ = std::clamp(row, 0, int(rows_.size()) - 1);
+        return;
     }
     if (r.key == "enh_advanced")
     {
@@ -2670,6 +2878,8 @@ void App::change_setting(int dir)
                                  "disappear. Auto keeps those games in 4:3."),
                         "");
     }
+    if (r.key == "vsync" || r.key == "frame_gen")
+        ask_vsync(r.key == "vsync");
     if (screen_ == Screen::GameSettings && game_for_)
     {
         if (!r.key.empty() && std::find(game_keys_.begin(), game_keys_.end(), r.key) == game_keys_.end())
@@ -2774,6 +2984,9 @@ App::Action App::activate_row(const SettingRow &row)
     {
     case kRowAccount:
         open_account();
+        return Action::None;
+    case kRowArtKey:
+        open_art_key(true);
         return Action::None;
     case kRowAddShare:
         open_share(-1);
@@ -3104,6 +3317,12 @@ App::Action App::activate_row(const SettingRow &row)
         return Action::None;
     case kRowTileArt:
         open_tile_art();
+        return Action::None;
+    case kRowRemoveTile:
+        if (screen_ == Screen::GameSettings && game_for_)
+            ask_remove_tile(porpoise::forwarders::existing(data_dir_, game_for_->path), game_for_->title);
+        else if (row.folder >= 0 && row.folder < int(tiles_.size()))
+            ask_remove_tile(tiles_[std::size_t(row.folder)].title_id, tiles_[std::size_t(row.folder)].title);
         return Action::None;
     case kRowGcMenu:
         if (porpoise::bios::find_gamecube(data_dir_ + "/bios").empty())
@@ -3680,8 +3899,12 @@ void App::draw_settings()
         draw_cheat_cards(section_rows, px, py, pw, ph);
     else
     {
-        /* Six rows fit; a longer section scrolls with the focus. */
-        constexpr std::size_t kVisible = 6;
+        /* Six rows fit; a longer section scrolls with the focus. Five while the phone's code or Side
+         * Panels' picture stands in the last one's place: it covered the very row it belongs to. */
+        const SettingRow *const at = !on_rail_ && settings_row_ >= 0 && settings_row_ < int(rows_.size())
+                                         ? &rows_[std::size_t(settings_row_)]
+                                         : nullptr;
+        const std::size_t kVisible = at && (at->key == "border" || (at->key == "phone_pointer" && phone_row_on(*at))) ? 5 : 6;
         std::size_t first = 0;
         for (std::size_t k = 0; k < section_rows.size(); ++k)
             if (!on_rail_ && section_rows[k] == settings_row_ && k >= kVisible)
@@ -3706,7 +3929,9 @@ void App::draw_settings()
             const float cy = y + row_h * 0.5f;
             if (r.subhead)
             {
-                /* A part of the tab: its name, small, over its rows. */
+                /* A part of the tab: its name, small, over its rows (none when they're all further down). */
+                if (k + 1 >= first + kVisible)
+                    break;
                 std::string head = r.label;
                 for (char &c : head)
                     c = char(std::toupper((unsigned char)c));
@@ -3718,7 +3943,8 @@ void App::draw_settings()
                 g.panel(row_x + 8, cy - 7, 14, 14, kPending, 1, 7); /* changed, not applied yet */
             if (on)
                 ; /* the gliding highlight, above */
-            else if (k + 1 < section_rows.size() && k + 1 < first + kVisible && (on_rail_ || section_rows[k + 1] != settings_row_))
+            else if (k + 1 < section_rows.size() && k + 1 < first + kVisible && !rows_[std::size_t(section_rows[k + 1])].subhead &&
+                     (on_rail_ || section_rows[k + 1] != settings_row_))
                 g.panel(row_x + 24, y + row_h - 1, row_w - 48, 1.5f, rgba(0x3D4F9E, 0.55f), 1, 0);
             {
                 const std::string shown = fit(g, Font::SemiBold, ts(30), r.label, row_w - (r.beta ? 540 : 420));
@@ -3783,7 +4009,6 @@ void App::draw_settings()
                         lit ? rgba(0xBDF5D8) : (on ? rgba(0x8BD9FF) : rgba(0x3D5AB0, 0.85f)), on ? 2.0f : 1.4f,
                         lit ? 8 : 0);
                 const float kx = lit ? tx + tw - th * 0.5f : tx + th * 0.5f;
-                g.blob(kx, cy, th * 0.9f, th * 0.9f, rgba(0xFFFFFF, lit ? 0.35f : 0.15f));
                 g.panel(kx - th * 0.38f, cy - th * 0.38f, th * 0.76f, th * 0.76f, lit ? kWhite : rgba(0xA9B8E8), 1,
                         th * 0.38f);
                 const float ow = g.text_mid(Font::Bold, ts(26), tx - 18, cy, lit ? rgba(0x7CF0B4) : kLavender,
@@ -3876,6 +4101,7 @@ void App::draw_settings()
      * help, a large code to the page and its address. */
     std::string phone_url;
     if (!on_rail_ && settings_row_ >= 0 && settings_row_ < int(rows_.size()) &&
+        !(dialog_.open && dialog_.kind == DialogKind::PhoneConnect) && /* (one code at a time) */
         rows_[std::size_t(settings_row_)].key == "phone_pointer" && phone_row_on(rows_[std::size_t(settings_row_)]))
     {
         if (!porpoise::phonepad::enabled())
@@ -3890,7 +4116,22 @@ void App::draw_settings()
         phone_url = url;
     }
     Texture *phone_code = phone_url.empty() ? nullptr : report_qr(g, phone_url);
-    if (phone_code)
+    /* 5.5: Side Panels: the ones chosen, seen round a picture */
+    const bool panels_row = !on_rail_ && settings_row_ >= 0 && settings_row_ < int(rows_.size()) &&
+                            rows_[std::size_t(settings_row_)].key == "border";
+    if (panels_row)
+    {
+        const float cx = px + 30, cw = pw - 60, ch = 216, cy = py + ph - 18 - ch, vh = 184, vw = vh * 16.0f / 9.0f;
+        g.panel(cx, cy, cw, ch, rgba(0x0A1236, 1.0f), 1, kR, with_alpha(kCyan, 0.8f), 1.6f);
+        draw_panels_preview(cx + cw - 16 - vw, cy + (ch - vh) * 0.5f, vw, vh, 1.0f);
+        float ty = cy + 40;
+        for (const std::string &l : wrap(g, Font::Regular, ts(22), help, cw - vw - 80, 5))
+        {
+            g.text_mid(Font::Regular, ts(22), cx + 30, ty, kLavender, Align::Left, l);
+            ty += 30;
+        }
+    }
+    else if (phone_code)
     {
         /* (below the focused row, which stays in sight) */
         const float cx = px + 30, cw = pw - 60, ch = 216, cy = py + ph - 18 - ch, qs = 184;
@@ -3908,19 +4149,15 @@ void App::draw_settings()
     }
     else
     g.panel(px + 50, py + ph - 100, pw - 100, 1.5f, rgba(0x3D4F9E, 0.7f), 1, 0);
-    if (!phone_code)
+    if (!phone_code && !panels_row)
     {
-        /* One line, or two smaller ones when it is long. */
-        const auto one = wrap(g, Font::Regular, ts(26), help, pw - 100, 2);
-        if (one.size() <= 1)
-            g.text_mid(Font::Regular, ts(26), px + 50, py + ph - 50, kLavender, Align::Left, help);
-        else
-        {
-            const auto two = wrap(g, Font::Regular, ts(23), help, pw - 100, 2);
-            for (std::size_t i = 0; i < two.size(); ++i)
-                g.text_mid(Font::Regular, ts(23), px + 50, py + ph - 66 + float(i) * 32, kLavender, Align::Left,
-                           two[i]);
-        }
+        /* One line, two smaller ones when it is long, and (5.5) as many as it takes, smaller again. */
+        const HelpFit words = fit_help(g, Font::Regular, help, pw - 100,
+                                       {{ts(26), 0, 1}, {ts(23), 32, 2}, {ts(20), 27, 3}, {ts(18), 22.5f, 4}, {ts(16), 18.5f, 5}});
+        for (std::size_t i = 0; i < words.lines.size(); ++i)
+            g.text_mid(Font::Regular, words.size, px + 50,
+                       py + ph - 50 + (float(i) - float(words.lines.size() - 1) * 0.5f) * words.step, kLavender, Align::Left,
+                       words.lines[i]);
     }
     /* About > Discord and Report a bug: a code to the Discord, for a phone. */
     if (!on_rail_ && settings_row_ >= 0 && settings_row_ < int(rows_.size()) &&
@@ -3966,53 +4203,47 @@ void App::draw_settings()
         return;
     }
     const SettingRow &focus = rows_[std::size_t(settings_row_)];
-    const bool info = !focus.bool_value && !focus.int_value;
-    if (focus.action == kRowAddFolder)
-        draw_prompts({{Glyph::Cross, "Choose a Folder"}, {Glyph::Circle, "Sections"}}, {}, "");
-    else if (focus.action == kRowRemoveFolder)
-        draw_prompts({{Glyph::Cross, "Remove"}, {Glyph::Circle, "Sections"}}, {}, "");
-    else if (focus.action == kRowAddShare)
-        draw_prompts({{Glyph::Cross, "Add"}, {Glyph::Circle, "Sections"}}, {}, "");
-    else if (focus.action == kRowEditShare)
-        draw_prompts({{Glyph::Cross, "Change"}, {Glyph::Circle, "Sections"}}, {}, "");
-    else if (focus.action == kRowRescan)
-        draw_prompts({{Glyph::Cross, "Search"}, {Glyph::Circle, "Sections"}}, {}, "");
-    else if (focus.action == kRowMapping)
-        draw_prompts({{Glyph::Cross, "Customize"}, {Glyph::Circle, "Sections"}}, {}, "");
-    else if (focus.action == kRowShots)
-        draw_prompts({{Glyph::Cross, "Open"}, {Glyph::Circle, "Sections"}}, {}, "");
-    else if (focus.action == kRowControllers)
-        draw_prompts({{Glyph::Cross, "Open"}, {Glyph::Circle, "Sections"}}, {}, "");
-    else if (focus.action == kRowWiiGuide)
-        draw_prompts({{Glyph::Cross, "Show"}, {Glyph::Circle, "Sections"}}, {}, "");
-    else if (focus.action == kRowWiiSetup)
-        draw_prompts({{Glyph::Cross, "Open"}, {Glyph::Circle, "Sections"}}, {}, "");
-    else if (focus.action == kRowOnlineDns)
-        draw_prompts({{Glyph::Cross, "Change"}, {Glyph::Circle, "Sections"}}, {}, "");
-    else if (focus.action == kRowMoveData)
-        draw_prompts({{Glyph::DPad, "Choose"}, {Glyph::Cross, "Move"}, {Glyph::Circle, "Sections"}}, {}, "");
-    else if (focus.action == kRowUpdate)
-        draw_prompts({{Glyph::Cross, update_available() ? "Install" : "Check Now"}, {Glyph::Circle, "Sections"}}, {},
-                     "");
-    else if (focus.action == kRowUseSetup)
-        draw_prompts({{Glyph::Cross, "Use"}, {Glyph::Circle, "Sections"}}, {}, "");
-    else if (focus.toggle >= 0)
-        draw_prompts({{Glyph::Cross, focus.toggle ? "Turn Off" : "Turn On"}, {Glyph::Circle, "Sections"}}, {}, "");
-    else if (focus.action)
-    {
-        /* The button says what the row's own button says ("Check…" → Check). */
-        std::string verb = focus.values.empty() ? std::string("Select") : focus.values.front();
-        const std::string dots = "\xE2\x80\xA6";
-        if (verb.size() >= dots.size() && verb.compare(verb.size() - dots.size(), dots.size(), dots) == 0)
-            verb.resize(verb.size() - dots.size());
-        if (verb.empty())
-            verb = "Select";
+    const std::string verb = row_verb(focus);
+    if (focus.action == kRowMoveData)
+        draw_prompts({{Glyph::DPad, "Choose"}, {Glyph::Cross, verb}, {Glyph::Circle, "Sections"}}, {}, "");
+    else if (!verb.empty())
         draw_prompts({{Glyph::Cross, verb}, {Glyph::Circle, "Sections"}}, {}, "");
-    }
-    else if (info)
-        draw_prompts({{Glyph::DPad, "Browse"}, {Glyph::Circle, "Sections"}}, {}, "");
     else
-        draw_prompts({{Glyph::DPad, "Change"}, {Glyph::Circle, "Sections"}}, {}, "");
+        draw_prompts({{Glyph::DPad, focus.bool_value || focus.int_value ? "Change" : "Browse"}, {Glyph::Circle, "Sections"}}, {}, "");
+}
+
+/* What Cross does on a row; nothing for one that left and right change. */
+std::string App::row_verb(const SettingRow &row) const
+{
+    if (row.toggle >= 0)
+        return row.toggle ? "Turn Off" : "Turn On";
+    switch (row.action)
+    {
+    case kRowNone: return "";
+    case kRowAddFolder: return "Choose a Folder";
+    case kRowRemoveFolder:
+    case kRowRemoveTile: return "Remove";
+    case kRowAddShare: return "Add";
+    case kRowEditShare:
+    case kRowOnlineDns: return "Change";
+    case kRowRescan: return "Search";
+    case kRowMapping: return "Customize";
+    case kRowMoveData: return "Move";
+    case kRowUpdate: return update_available() ? "Install" : "Check Now";
+    case kRowPickVersion: return "Install";
+    case kRowUseSetup: return "Use";
+    case kRowReportGame: return "Report";
+    case kRowWiiGuide: return "Show";
+    default: break;
+    }
+    /* What the row's own button says ("Import\xE2\x80\xA6"); one that shows how things stand ("Not Installed",
+     * "2 connected") opens its page. */
+    const std::string says = row.values.empty() ? std::string() : row.values.front(), dots = "\xE2\x80\xA6";
+    if (says.size() > dots.size() && says.compare(says.size() - dots.size(), dots.size(), dots) == 0)
+        return says.substr(0, says.size() - dots.size());
+    if ((row.action == kRowCredits || row.action == kRowCoversAgain || row.action == kRowCoversNow) && !says.empty())
+        return says;
+    return "Open";
 }
 
 /* ---- game folders ------------------------------------------------------------------------ */
@@ -4167,6 +4398,17 @@ std::vector<App::BrowseEntry> App::browse_places() const
     add(tr("Whole System"), "/");
     return out;
 }
+
+#ifdef PORPOISE_HOST_PREVIEW
+std::vector<std::pair<int, std::string>> App::preview_help_lines(float size, float width, int font)
+{
+    std::vector<std::pair<int, std::string>> out;
+    for (const SettingRow &r : rows_)
+        if (!r.help.empty())
+            out.push_back({int(wrap(*g_, Font(font), ts(size), r.help, width).size()), r.key + " (" + r.label + ")"});
+    return out;
+}
+#endif
 
 void App::open_browser(std::string path)
 {
@@ -4326,6 +4568,16 @@ App::Action App::update_browser(bool up, bool down)
         if (e.kind == BrowseEntry::Picture)
         {
             /* The tile art editor's picture: this one. */
+            if (art_.part == 2)
+            {
+                art_.spec.logo = e.path;
+                art_.dirty[2] = true;
+                art_.note.clear();
+                browse_images_ = false;
+                open_screen(Screen::TileArt);
+                sfx(Sound::LaunchGame);
+                return Action::None;
+            }
             porpoise::tileart::Layer &l = art_.part == 0 ? art_.spec.icon : art_.spec.bg;
             l.source = porpoise::tileart::File;
             l.file = e.path;
@@ -4420,109 +4672,103 @@ App::Action App::update_browser(bool up, bool down)
 void App::draw_browser()
 {
     Gfx &g = *g_;
-    const float x = 190, y = 136, w = 1540, h = 800;
-    g.panel(x, y, w, h, rgba(0x0F1F63, 0.66f), 0.75f, kR, rgba(0x4C6FD8, 0.9f), 1.8f, 0, 0.12f);
-    g.text_mid(Font::Bold, ts(44), x + 50, y + 62, kWhite, Align::Left,
-               tr(browse_images_ ? "Choose a Picture" : "Choose a Game Folder"));
-    const std::string where = browse_path_.empty() ? tr("Drives and Shortcuts") : browse_path_;
-    g.text_mid(Font::SemiBold, ts(26), x + 50, y + 110, kIcy, Align::Left, fit(g, Font::SemiBold, ts(26), where, w - 520));
-    if (!browse_path_.empty() && browse_path_ != "/")
-    {
-        const std::string count =
-            browse_images_ ? (browse_games_ == 0 ? tr("No pictures right here")
-                                                 : plural(browse_games_, "1 picture right here",
-                                                          "{n} pictures right here"))
-            : browse_games_ == 0 ? tr("No games right here")
-                                 : plural(browse_games_, "1 game right here", "{n} games right here");
-        g.text_mid(Font::SemiBold, ts(26), x + w - 50, y + 110, browse_games_ ? kCyan : kLavender, Align::Right, count);
-    }
-    g.panel(x + 50, y + 146, w - 100, 1.5f, rgba(0x3D4F9E, 0.7f), 1, 0);
-
     const int n = int(browse_entries_.size());
     constexpr int kVisible = 8;
     if (browse_row_ < browse_first_)
         browse_first_ = browse_row_;
     if (browse_row_ >= browse_first_ + kVisible)
         browse_first_ = browse_row_ - kVisible + 1;
-    const float row_h = 72, rx = x + 26, rw = w - 52;
-    float ry = y + 166;
-    if (n == 0)
-    {
-        g.text_mid(Font::SemiBold, ts(30), x + w * 0.5f, y + 380, kSoft, Align::Center,
-                   browse_unreadable_ ? tr("Porpoise can't open this folder") : tr("This folder is empty"));
-        if (browse_images_ && !browse_unreadable_)
-            g.text_mid(Font::Regular, ts(24), x + w * 0.5f, y + 440, kLavender, Align::Center,
-                       fit(g, Font::Regular, ts(24),
-                           tr("Put .png or .jpg pictures here (over FTP, for example), or press Triangle for a "
-                              "USB drive."),
-                           w - 160));
-    }
-    for (int i = browse_first_; i < n && i < browse_first_ + kVisible; ++i)
-    {
-        const BrowseEntry &e = browse_entries_[std::size_t(i)];
-        const bool on = i == browse_row_;
-        const bool game = e.kind == BrowseEntry::Game || e.kind == BrowseEntry::Picture;
-        const float cy = ry + row_h * 0.5f;
-        if (on)
-            g.panel(rx, ry + 4, rw, row_h - 8, rgba(game ? 0x0E5A8A : 0x1D45B8, 0.88f), 0.7f, kR, kIcy, 2.4f, 10, 0.18f);
-        if (e.kind == BrowseEntry::Picture)
+    const CardPal c = card_pal();
+    const PopInk ink = pop_ink(c);
+    const Color teal = rgba(0x35D2FF);
+    in_true_color([&] {
+        constexpr float x = 190, y = 130, w = 1540, h = 806, pad = 56;
+        pop_card(c, x, y, w, h);
+        g.text_mid(Font::ExtraBold, ts(40), x + pad, y + 64, c.title, Align::Left,
+                   tr(browse_images_ ? "Choose a Picture" : "Choose a Game Folder"));
+        const std::string where = browse_path_.empty() ? tr("Drives and Shortcuts") : browse_path_;
+        g.text_mid(Font::SemiBold, ts(25), x + pad, y + 114, c.body, Align::Left, fit(g, Font::SemiBold, ts(25), where, w - 520));
+        if (!browse_path_.empty() && browse_path_ != "/")
         {
-            /* A little picture: a frame and a hill. */
-            const Color pc = on ? kWhite : kCyan;
-            g.panel(rx + 30, cy - 16, 40, 32, with_alpha(pc, 0.9f), 1, 5);
-            g.panel(rx + 34, cy - 12, 32, 24, rgba(0x0F1F63), 1, 3);
-            g.panel(rx + 38, cy + 1, 24, 8, with_alpha(pc, 0.9f), 1, 4);
+            const std::string count =
+                browse_images_ ? (browse_games_ == 0 ? tr("No pictures right here")
+                                                     : plural(browse_games_, "1 picture right here",
+                                                              "{n} pictures right here"))
+                : browse_games_ == 0 ? tr("No games right here")
+                                     : plural(browse_games_, "1 game right here", "{n} games right here");
+            g.text_mid(Font::SemiBold, ts(25), x + w - pad, y + 114, browse_games_ ? ink.accent : ink.hint, Align::Right, count);
         }
-        else if (game)
-        {
-            /* A little disc. */
-            const Color dc = on ? kWhite : kCyan;
-            g.panel(rx + 34, cy - 16, 32, 32, with_alpha(dc, 0.9f), 1, 16);
-            g.panel(rx + 45, cy - 5, 10, 10, rgba(0x0F1F63), 1, 5);
-        }
-        else
-        {
-            /* A little folder (a drive is a folder too). */
-            const Color fc = on ? kIcy : with_alpha(kCyan, 0.75f);
-            g.panel(rx + 30, cy - 15, 18, 8, fc, 1, 3);
-            g.panel(rx + 30, cy - 10, 40, 26, fc, 0.8f, 4);
-        }
-        const float right_w = game ? 170.0f : (e.games > 0 ? 260.0f : 80.0f);
-        g.text_mid(Font::SemiBold, ts(30), rx + 92, cy, game ? (on ? kWhite : kCyan) : (on ? kWhite : kSoft),
-                   Align::Left, fit(g, Font::SemiBold, ts(30), e.label, rw - 120 - right_w));
-        if (game)
-            g.text_mid(Font::Regular, ts(24), rx + rw - 30, cy, on ? kWhite : kLavender, Align::Right,
-                       size_text(e.size));
-        else
-        {
-            if (e.games > 0)
-                g.text_mid(Font::SemiBold, ts(22), rx + rw - 70, cy, kCyan, Align::Right,
-                           plural(e.games, "1 game", "{n} games"));
-            if (on)
-                g.glyph(Glyph::Arrow, rx + rw - 36, cy, 22, kCyan, kPi * 0.5f);
-        }
-        ry += row_h;
-    }
-    if (browse_first_ > 0)
-        g.glyph(Glyph::Arrow, x + w - 30, y + 180, 18, rgba(0x58B8FF), 0);
-    if (browse_first_ + kVisible < n)
-        g.glyph(Glyph::Arrow, x + w - 30, y + h - 30, 18, rgba(0x58B8FF), kPi);
 
-    /* Copying a game: a box over the list. */
+        const float row_h = 74, rx = x + pad - 22, rw = w - 2 * pad + 44;
+        float ry = y + 156;
+        if (n == 0)
+        {
+            g.text_mid(Font::SemiBold, ts(30), x + w * 0.5f, y + 390, c.title, Align::Center,
+                       browse_unreadable_ ? tr("Porpoise can't open this folder") : tr("This folder is empty"));
+            if (browse_images_ && !browse_unreadable_)
+                g.text_mid(Font::Regular, ts(24), x + w * 0.5f, y + 446, c.body, Align::Center,
+                           fit(g, Font::Regular, ts(24),
+                               tr("Put .png or .jpg pictures here (over FTP, for example), or press Triangle for a "
+                                  "USB drive."),
+                               w - 160));
+        }
+        for (int i = browse_first_; i < n && i < browse_first_ + kVisible; ++i)
+        {
+            const BrowseEntry &e = browse_entries_[std::size_t(i)];
+            const bool on = i == browse_row_;
+            const bool game = e.kind == BrowseEntry::Game || e.kind == BrowseEntry::Picture;
+            const float cy = ry + row_h * 0.5f, ix = x + pad;
+            if (on)
+                pop_tile(c, rx, ry + 4, rw, row_h - 8, 20, true);
+            const Color pic = on || game ? ink.accent : with_alpha(c.body, 0.75f);
+            if (e.kind == BrowseEntry::Picture)
+            {
+                /* A little picture: a frame and a hill. */
+                g.panel(ix, cy - 16, 40, 32, with_alpha(teal, 0.0f), 1, 6, pic, 3.0f);
+                g.panel(ix + 8, cy + 1, 24, 8, pic, 1, 4);
+            }
+            else if (game)
+            {
+                /* A little disc. */
+                g.panel(ix + 4, cy - 16, 32, 32, with_alpha(teal, 0.0f), 1, 16, pic, 3.0f);
+                g.panel(ix + 15, cy - 5, 10, 10, pic, 1, 5);
+            }
+            else
+            {
+                /* A little folder (a drive is a folder too). */
+                g.panel(ix, cy - 15, 18, 10, pic, 1, 3);
+                g.panel(ix, cy - 10, 40, 26, pic, 1, 5);
+            }
+            const float right_w = game ? 170.0f : (e.games > 0 ? 260.0f : 80.0f);
+            g.text_mid(on ? Font::Bold : Font::SemiBold, ts(29), ix + 66, cy, c.title, Align::Left,
+                       fit(g, Font::SemiBold, ts(29), e.label, w - 2 * pad - 66 - right_w));
+            if (game)
+                g.text_mid(Font::Regular, ts(24), x + w - pad, cy, c.body, Align::Right, size_text(e.size));
+            else
+            {
+                if (e.games > 0)
+                    g.text_mid(Font::SemiBold, ts(23), x + w - pad - 40, cy, ink.accent, Align::Right,
+                               plural(e.games, "1 game", "{n} games"));
+                if (on)
+                    g.glyph(Glyph::Arrow, x + w - pad - 10, cy, 20, ink.accent, kPi * 0.5f);
+            }
+            ry += row_h;
+        }
+        if (n > kVisible)
+        {
+            /* Where these are among them all. */
+            const float top = y + 160, bh = row_h * float(kVisible) - 8, k = float(kVisible) / float(n);
+            g.panel(x + w - 20, top, 6, bh, with_alpha(c.tile, c.tile.a * 2.0f), 1, 3);
+            g.panel(x + w - 20, top + bh * (1 - k) * float(browse_first_) / float(n - kVisible), 6, bh * k, ink.hint, 1, 3);
+        }
+    });
+
+    /* Copying a game: a pop-up over the list. */
     if (g_copy.state.load() == 1)
     {
-        g.panel(x, y, w, h, rgba(0x02040C, 0.7f), 1, kR);
-        const float bw = 900, bh = 300, bx = 960 - bw * 0.5f, by = 400;
-        g.panel(bx, by, bw, bh, rgba(0x13308A, 0.95f), 1, kR, rgba(0x8BD9FF), 2.2f, 12);
-        g.text_mid(Font::Bold, ts(36), 960, by + 64, kWhite, Align::Center, tr("Copying to the console"));
-        g.text_mid(Font::Regular, ts(24), 960, by + 118, kSoft, Align::Center,
-                   fit(g, Font::Regular, ts(24), browse_copy_name_, bw - 100));
         const long long done = g_copy.done.load(), total = std::max(1LL, g_copy.total.load());
-        const float frac = std::clamp(float(double(done) / double(total)), 0.0f, 1.0f);
-        g.panel(bx + 60, by + 160, bw - 120, 26, rgba(0x07102E, 0.7f), 1, 13, rgba(0x3D5AB0, 0.9f), 1.4f);
-        g.panel(bx + 63, by + 163, std::max(20.0f, (bw - 126) * frac), 20, rgba(0x5CD3FF), 0.8f, 10);
-        g.text_mid(Font::Regular, ts(22), 960, by + 230, kLavender, Align::Center,
-                   size_text(done) + " / " + size_text(total));
+        draw_pop_progress(tr("Copying to the console"), size_text(done) + " / " + size_text(total), browse_copy_name_,
+                          float(double(done) / double(total)), time_);
         draw_prompts({{Glyph::Circle, "Stop"}}, {}, "");
         return;
     }
@@ -4605,6 +4851,51 @@ Texture *App::report_qr(Gfx &g, const std::string &url)
         report_qr_ = nullptr;
     }
     report_url_ = url;
+    report_qr_ = make_qr(g, url);
+    return report_qr_;
+}
+
+/* 5.5: the side panels chosen in Settings, round a small 4:3 picture. */
+void App::draw_panels_preview(float x, float y, float w, float h, float alpha)
+{
+    Gfx &g = *g_;
+    const std::string &name = border_names_.empty()
+                                  ? std::string()
+                                  : border_names_[std::size_t(std::clamp(border_choice_, 0, int(border_names_.size()) - 1))];
+    if (name != panels_name_)
+    {
+        if (panels_tex_)
+            g.free_texture(panels_tex_);
+        panels_tex_ = nullptr;
+        panels_name_ = name;
+        panels_path_ = name.empty() ? std::string() : porpoise::borders::path_of(name);
+        panels_at_ = time_;
+    }
+    if (!panels_tex_ && !panels_path_.empty() && time_ - panels_at_ >= 0.08) /* (flying past one decodes nothing) */
+    {
+        bool pending = false;
+        panels_tex_ = g.texture_file_async(panels_path_, &pending, 1024);
+        if (!panels_tex_ && !pending)
+            panels_path_.clear();
+    }
+    const bool toned = g.toned();
+    g.set_tone(false);
+    const bool was_solid = g.solid();
+    g.set_solid(true); /* (as glass these had a rim and a shadow) */
+    g.panel(x, y, w, h, rgba(0x000000, alpha), 1, 0);
+    const float pw = h * 4.0f / 3.0f, px = x + (w - pw) * 0.5f;
+    g.panel(px, y, pw, h, rgba(0x22303D, alpha), 1, 0);
+    g.set_solid(was_solid);
+    if (g.brand_mask())
+        g.image(g.brand_mask(), px + pw * 0.5f - h * 0.2f, y + h * 0.3f, h * 0.4f, h * 0.4f, rgba(0x35D2FF, 0.9f * alpha));
+    if (panels_tex_)
+        g.image(panels_tex_, x, y, w, h, rgba(0xFFFFFF, alpha));
+    g.set_tone(toned);
+}
+
+/* A code's picture, the caller's to free. */
+Texture *App::make_qr(Gfx &g, const std::string &url)
+{
     static std::uint8_t code[qrcodegen_BUFFER_LEN_MAX], temp[qrcodegen_BUFFER_LEN_MAX];
     if (!qrcodegen_encodeText(url.c_str(), temp, code, qrcodegen_Ecc_LOW, qrcodegen_VERSION_MIN,
                               qrcodegen_VERSION_MAX, qrcodegen_Mask_AUTO, true))
@@ -4624,7 +4915,6 @@ Texture *App::report_qr(Gfx &g, const std::string &url)
             p[2] = dark ? 0x2E : 0xFF;
             p[3] = 0xFF;
         }
-    report_qr_ = g.texture_rgba(px.data(), side, side);
-    return report_qr_;
+    return g.texture_rgba(px.data(), side, side);
 }
 } // namespace porpoise::ui

@@ -12,6 +12,9 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+
+#include "porpoise_disk.hpp"
+
 #ifndef _WIN32
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -37,6 +40,22 @@ inline bool finish_atomic(std::FILE *f, const std::string &path)
     ok = std::fclose(f) == 0 && ok;
     if (ok && std::rename(part.c_str(), path.c_str()) == 0)
         return true;
+    std::remove(part.c_str());
+    return false;
+}
+
+/* The same for the small files the menus write as you choose (settings, the library's list): in
+ * place at once, and on the drive a moment later, without the menus waiting for it. */
+inline bool finish_atomic_soon(std::FILE *f, const std::string &path)
+{
+    const std::string part = path + ".part";
+    bool ok = std::fflush(f) == 0 && !std::ferror(f);
+    ok = std::fclose(f) == 0 && ok;
+    if (ok && std::rename(part.c_str(), path.c_str()) == 0)
+    {
+        disk::sync_soon(path);
+        return true;
+    }
     std::remove(part.c_str());
     return false;
 }

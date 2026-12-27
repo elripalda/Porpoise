@@ -48,6 +48,8 @@ void set_system_language(int ps5_language);
  * Chinese, 15 Korean, 16 Turkish, 17 Swedish). */
 void apply_language(int setting, const std::string &override_dir = "");
 Language language();
+/* Its code, as a web page names it ("en", "pt-BR"). */
+const char *language_tag();
 /* The choices for the Language setting, each in its own language. */
 const char *language_choice(int setting);
 /* The settings' numbers in the order the Language setting lists them. */

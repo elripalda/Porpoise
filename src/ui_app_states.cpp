@@ -104,52 +104,41 @@ void App::draw_states()
     Gfx &g = *g_;
     if (!states_game_)
         return;
+    const CardPal c = card_pal();
+    const PopInk ink = pop_ink(c);
     g.set_layer();
-    g.panel(0, 0, 1920, 1080, rgba(0x02040C, 0.78f), 1, 0);
-    const float pw = 1640, ph = 620, px = (1920 - pw) * 0.5f, py = 210;
-    Glass face;
-    face.tint = rgba(0x13308A, 0.9f);
-    face.rim = rgba(0x8BD9FF);
-    face.radius = kR;
-    face.rim_w = 2.2f;
-    face.glow = 12;
-    face.phase = 0.3f;
-    glass_block(g, px + pw * 0.5f, py + ph * 0.5f, pw, ph, 22, 0, 0, 36, face);
-    g.text_mid(Font::Bold, ts(44), px + 60, py + 66, kWhite, Align::Left, tr("Save States"));
-    g.text_mid(Font::Regular, ts(26), px + 60, py + 112, kLavender, Align::Left,
-               fit(g, Font::Regular, ts(26), states_game_->title, pw - 120));
+    in_true_color([&] {
+        pop_veil(c, 1.0f);
+        constexpr float pw = 1640, ph = 640, px = (1920 - pw) * 0.5f, py = 190, pad = 60, gap = 36;
+        pop_card(c, px, py, pw, ph);
+        g.text_mid(Font::ExtraBold, ts(40), px + pad, py + 66, c.title, Align::Left, tr("Save States"));
+        g.text_mid(Font::Regular, ts(26), px + pad, py + 114, c.body, Align::Left,
+                   fit(g, Font::Regular, ts(26), states_game_->title, pw - 2 * pad));
 
-    const float cw = 480, ch = 330, gap = 40, cx0 = px + (pw - (cw * 3 + gap * 2)) * 0.5f, cy = py + 160;
-    for (int i = 0; i < porpoise::states::kSlots; ++i)
-    {
-        const float cx = cx0 + float(i) * (cw + gap);
-        const bool on = i == states_sel_;
-        g.panel(cx - 6, cy - 6, cw + 12, ch + 12, rgba(0x07102E, 0.65f), 1, kR,
-                on ? kIcy : rgba(0x5A68A8, 0.8f), on ? 3.0f : 1.4f, on ? 14 : 0, on ? 0.12f : 0.0f);
-        const float ih_max = ch - 70;
-        if (menu_slot_tex_[i])
+        const float cw = (pw - 2 * pad - 2 * gap) / 3, ch = 360, cy = py + 162;
+        for (int i = 0; i < porpoise::states::kSlots; ++i)
         {
-            const float a = float(menu_slot_tex_[i]->width) / float(std::max(1, menu_slot_tex_[i]->height));
-            float iw = cw, ih = cw / a;
-            if (ih > ih_max)
+            const float cx = px + pad + float(i) * (cw + gap);
+            const bool on = i == states_sel_;
+            pop_tile(c, cx, cy, cw, ch, 24, on);
+            const float iw_max = cw - 28, ih_max = ch - 84;
+            if (Texture *t = menu_slot_tex_[i]; t && t->width > 0 && t->height > 0)
             {
-                ih = ih_max;
-                iw = ih * a;
+                const float k = std::min(iw_max / float(t->width), ih_max / float(t->height));
+                const float iw = float(t->width) * k, ih = float(t->height) * k;
+                g.image(t, cx + (cw - iw) * 0.5f, cy + 14 + (ih_max - ih) * 0.5f, iw, ih, rgba(0xFFFFFF, on ? 1.0f : 0.85f), 14);
             }
-            g.image(menu_slot_tex_[i], cx + (cw - iw) * 0.5f, cy + (ih_max - ih) * 0.5f, iw, ih,
-                    on ? kWhite : rgba(0xFFFFFF, 0.8f), kR * 0.6f);
+            else
+                g.text_mid(Font::SemiBold, ts(28), cx + cw * 0.5f, cy + 14 + ih_max * 0.5f, ink.hint, Align::Center,
+                           menu_slot_used_[i] ? tr("Saved") : tr("Empty"));
+            const float line = cy + ch - 36;
+            g.text_mid(Font::Bold, ts(28), cx + 26, line, c.title, Align::Left, trf("Slot {n}", {{"n", std::to_string(i + 1)}}));
+            if (menu_slot_used_[i])
+                g.text_mid(Font::Regular, ts(22), cx + cw - 26, line, c.body, Align::Right, when(menu_slot_time_[i]));
         }
-        else
-            g.text_mid(Font::SemiBold, ts(28), cx + cw * 0.5f, cy + ih_max * 0.5f, with_alpha(kLavender, 0.8f),
-                       Align::Center, menu_slot_used_[i] ? tr("Saved") : tr("Empty"));
-        g.text_mid(Font::Bold, ts(28), cx + 20, cy + ch - 34, on ? kWhite : kSoft, Align::Left,
-                   trf("Slot {n}", {{"n", std::to_string(i + 1)}}));
-        if (menu_slot_used_[i])
-            g.text_mid(Font::Regular, ts(22), cx + cw - 16, cy + ch - 34, kLavender, Align::Right,
-                       when(menu_slot_time_[i]));
-    }
-    g.text_mid(Font::Regular, ts(23), 960, py + ph - 40, kLavender, Align::Center,
-               tr("Save a state from the in-game menu (OPTIONS + touch pad) while you play."));
+        g.text_mid(Font::Regular, ts(23), 960, py + ph - 58, ink.hint, Align::Center,
+                   fit(g, Font::Regular, ts(23), tr("Save a state from the in-game menu (OPTIONS + touch pad) while you play."), pw - 2 * pad));
+    });
     if (menu_slot_used_[states_sel_])
         draw_prompts({{Glyph::DPad, "Choose"}, {Glyph::Cross, "Play from Here"}, {Glyph::Circle, "Back"}},
                      {{Glyph::Square, "Delete"}}, "");

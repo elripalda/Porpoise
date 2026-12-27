@@ -11,6 +11,8 @@
  *   sce_sys/icon0.png        512x512, the tile
  *   sce_sys/pic0.dds, pic1   3840x2160 BC7, the background behind it
  *   forward.txt              the game, and "exit-after-game"
+ * and, on the home screen itself, a logo in place of the name (tools/tile-helper):
+ *   <data>/home-art/logos.txt names each tile's.
  * Title IDs come from PPSA98001 up, one per game (a game made again keeps
  * its own), listed in <data>/home-art/forwarders.txt. */
 #include "porpoise_forwarders.hpp"
@@ -21,12 +23,15 @@
 #include <cstring>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <vector>
 
 #include "porpoise_atomic.hpp"
 #include "porpoise_image.hpp"
+#include "porpoise_loader.hpp"
 #include "porpoise_paths.hpp"
 #include "porpoise_tile_art.hpp"
+#include "title_threads.hpp"
 #include "trace.hpp"
 
 namespace porpoise::forwarders
@@ -289,6 +294,157 @@ std::vector<std::pair<std::string, std::string>> read_list(const std::string &da
 }
 } // namespace
 
+namespace
+{
+constexpr const char *kAppMeta = "/user/appmeta";
+
+/* PPSA98001 to PPSA98999, and nothing else. */
+bool our_id(const std::string &id)
+{
+    return id.size() == 9 && id.compare(0, 6, "PPSA98") == 0 && std::all_of(id.begin() + 6, id.end(), [](char c) { return c >= '0' && c <= '9'; }) &&
+           id != "PPSA98000";
+}
+
+/* One of Porpoise's tiles, by what's written in it (another homebrew could have a title ID like theirs);
+ * and its name. */
+bool ours(const std::string &param, std::string *title = nullptr)
+{
+    std::vector<unsigned char> data;
+    if (!porpoise::read_whole(param, data) || data.size() > 65536)
+        return false;
+    const std::string text(data.begin(), data.end());
+    if (text.find("PORPOISEFWD") == std::string::npos)
+        return false;
+    if (title)
+    {
+        title->clear();
+        std::size_t at = text.find("\"titleName\"");
+        at = at == std::string::npos ? at : text.find('"', text.find(':', at));
+        for (std::size_t i = at == std::string::npos ? text.size() : at + 1; i < text.size() && text[i] != '"'; ++i)
+        {
+            if (text[i] == '\\' && i + 1 < text.size())
+                ++i;
+            *title += text[i];
+        }
+    }
+    return true;
+}
+
+std::vector<std::string> names_in(const std::string &folder)
+{
+    std::vector<std::string> names;
+    if (DIR *d = opendir(folder.c_str()))
+    {
+        while (const dirent *e = readdir(d))
+            if (our_id(e->d_name))
+                names.emplace_back(e->d_name);
+        closedir(d);
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+/* A tile's folder and all in it. Links aren't followed. */
+bool remove_folder(const std::string &path, int depth = 0)
+{
+    struct stat st;
+    if (lstat(path.c_str(), &st) != 0)
+        return true;
+    if (!S_ISDIR(st.st_mode))
+        return unlink(path.c_str()) == 0;
+    if (depth > 4)
+        return false;
+    std::vector<std::string> names;
+    if (DIR *d = opendir(path.c_str()))
+    {
+        while (const dirent *e = readdir(d))
+            if (std::strcmp(e->d_name, ".") != 0 && std::strcmp(e->d_name, "..") != 0)
+                names.emplace_back(e->d_name);
+        closedir(d);
+    }
+    bool ok = true;
+    for (const std::string &name : names)
+        ok = remove_folder(path + "/" + name, depth + 1) && ok;
+    return rmdir(path.c_str()) == 0 && ok;
+}
+
+} // namespace
+void forget_logo(const std::string &data_dir, const std::string &title_id);
+namespace
+{
+std::string removals(const std::string &data_dir)
+{
+    std::vector<unsigned char> data;
+    porpoise::read_whole(data_dir + "/home-art/remove.txt", data);
+    return std::string(data.begin(), data.end());
+}
+} // namespace
+
+std::vector<Tile> all()
+{
+    std::vector<Tile> tiles;
+    for (const std::string &id : names_in(kHomebrew))
+    {
+        Tile t;
+        const std::string folder = std::string(kHomebrew) + "/" + id;
+        if (!ours(folder + "/sce_sys/param.json", &t.title))
+            continue;
+        t.title_id = id;
+        t.folder = true;
+        std::vector<unsigned char> forward;
+        if (porpoise::read_whole(folder + "/forward.txt", forward))
+            t.game_path.assign(forward.begin(), std::find(forward.begin(), forward.end(), '\n'));
+        tiles.push_back(std::move(t));
+    }
+    for (const std::string &id : names_in(kAppMeta))
+    {
+        Tile t;
+        if (std::any_of(tiles.begin(), tiles.end(), [&](const Tile &o) { return o.title_id == id; }) ||
+            !ours(std::string(kAppMeta) + "/" + id + "/param.json", &t.title))
+            continue;
+        t.title_id = id;
+        tiles.push_back(std::move(t));
+    }
+    return tiles;
+}
+
+Removal remove(const std::string &data_dir, const std::string &title_id)
+{
+    Removal r;
+    const std::string folder = std::string(kHomebrew) + "/" + title_id;
+    if (!our_id(title_id) || (exists(folder) && !ours(folder + "/sce_sys/param.json") && !exists(folder + "/forward.txt")))
+    {
+        r.error = "not one of Porpoise's tiles";
+        return r;
+    }
+    if (!remove_folder(folder))
+    {
+        r.error = "couldn't delete " + folder;
+        return r;
+    }
+    r.ok = true;
+    /* Off Porpoise's lists... */
+    auto list = read_list(data_dir);
+    list.erase(std::remove_if(list.begin(), list.end(), [&](const auto &e) { return e.first == title_id; }), list.end());
+    if (std::FILE *f = porpoise::open_atomic(list_path(data_dir)))
+    {
+        for (const auto &e : list)
+            std::fprintf(f, "%s\t%s\n", e.first.c_str(), e.second.c_str());
+        porpoise::finish_atomic(f, list_path(data_dir));
+    }
+    forget_logo(data_dir, title_id);
+    /* ...and off the home screen, which only the helper can do. */
+    std::string gone = removals(data_dir);
+    if (gone.find(title_id) == std::string::npos)
+    {
+        gone += title_id + "\n";
+        porpoise::write_whole(art_dir(data_dir) + "/remove.txt", gone.data(), gone.size());
+    }
+    r.sent = show_logos(data_dir, 60);
+    ps5::debug::mark(("forwarders: removed " + folder + (r.sent ? "" : ", the home screen's own later")).c_str());
+    return r;
+}
+
 std::string art_dir(const std::string &data_dir)
 {
     return data_dir + "/home-art";
@@ -331,6 +487,87 @@ void repair(const std::string &data_dir)
     }
 }
 
+namespace
+{
+void write_logo(const std::string &data_dir, const std::string &title_id, const std::string &png, bool take_off)
+{
+    const std::string path = art_dir(data_dir) + "/logos.txt";
+    std::vector<unsigned char> data;
+    porpoise::read_whole(path, data);
+    const std::string was(data.begin(), data.end());
+    std::string now;
+    bool had = false;
+    for (std::size_t from = 0; from < was.size();)
+    {
+        std::size_t end = was.find('\n', from);
+        if (end == std::string::npos)
+            end = was.size();
+        const std::string line = was.substr(from, end - from);
+        from = end + 1;
+        if (line.compare(0, title_id.size() + 1, title_id + "\t") == 0)
+            had = true;
+        else if (!line.empty())
+            now += line + "\n";
+    }
+    if (!png.empty())
+        now += title_id + "\t" + png + "\n";
+    else if (had && take_off)
+        now += title_id + "\t-\n"; /* (taken off the home screen) */
+    if (now != was)
+        porpoise::write_whole(path, now.data(), now.size());
+}
+} // namespace
+
+void set_logo(const std::string &data_dir, const std::string &title_id, const std::string &png)
+{
+    write_logo(data_dir, title_id, png, true);
+}
+
+void forget_logo(const std::string &data_dir, const std::string &title_id)
+{
+    write_logo(data_dir, title_id, "", false);
+}
+
+bool show_logos(const std::string &data_dir, int wait_s)
+{
+    std::vector<unsigned char> list, helper;
+    porpoise::read_whole(art_dir(data_dir) + "/logos.txt", list);
+    if (list.empty() && removals(data_dir).empty())
+        return true;
+    std::string why = "its program is missing";
+    if (porpoise::read_whole(PORPOISE_APP "/assets/forwarder/tile-helper.elf", helper) &&
+        porpoise::loader::run_with(helper.data(), helper.size(), "PORPOISE-TILE-HELPER-ASK-V1", 1024,
+                                   data_dir + "\n" + std::to_string(wait_s), 0, why))
+    {
+        ps5::debug::mark("forwarders: the logos' helper sent");
+        return true;
+    }
+    ps5::debug::mark(("forwarders: the logos' helper not sent: " + why).c_str());
+    return false;
+}
+
+void show_own_logo(const std::string &data_dir)
+{
+    /* (kept with the tiles' art: the helper can't read this app's own folder) */
+    std::vector<unsigned char> logo, have;
+    const std::string kept = art_dir(data_dir) + "/porpoise-logo.png";
+    mkdir(art_dir(data_dir).c_str(), 0777);
+    if (porpoise::read_whole(PORPOISE_APP "/assets/brand/home-logo.png", logo) &&
+        ((porpoise::read_whole(kept, have) && have == logo) || porpoise::write_whole(kept, logo.data(), logo.size())))
+        write_logo(data_dir, "PPSA99764", kept, true);
+    pthread_t thread;
+    auto *const dir = new std::string(data_dir);
+    const auto work = [](void *p) -> void * {
+        show_logos(*static_cast<std::string *>(p), 0);
+        delete static_cast<std::string *>(p);
+        return nullptr;
+    };
+    if (create_title_thread(&thread, work, dir) == 0)
+        pthread_detach(thread);
+    else
+        delete dir;
+}
+
 Result make(const std::string &data_dir, const Options &o)
 {
     Result r;
@@ -344,11 +581,13 @@ Result make(const std::string &data_dir, const Options &o)
     /* Its title ID: the one it had, else the first free. */
     auto list = read_list(data_dir);
     r.title_id = existing(data_dir, o.game_path);
+    const std::string leaving = removals(data_dir);
     if (r.title_id.empty())
         for (int n = kFirst; n <= kLast && r.title_id.empty(); ++n)
         {
             const std::string id = "PPSA" + std::to_string(n);
-            bool used = exists(std::string(kHomebrew) + "/" + id);
+            /* (not one that's on its way off the home screen, with another game's picture) */
+            bool used = exists(std::string(kHomebrew) + "/" + id) || exists(std::string(kAppMeta) + "/" + id) || leaving.find(id) != std::string::npos;
             for (const auto &e : list)
                 used |= e.first == id;
             if (!used)
@@ -429,6 +668,17 @@ Result make(const std::string &data_dir, const Options &o)
         porpoise::finish_atomic(f, list_path(data_dir));
     }
     open_to_all(r.folder);
+    /* The logo, in place of the name. */
+    std::string logo;
+    if (!o.art.logo.empty() && art::load_logo(o.art.logo, made))
+    {
+        logo = art_dir(data_dir) + "/" + o.game_id + "-logo-tile.png";
+        if (!porpoise::image::write_png(logo, made.px, made.w, made.h))
+            logo.clear();
+    }
+    set_logo(data_dir, r.title_id, logo);
+    const bool sent = show_logos(data_dir, 15 * 60);
+    r.logo = logo.empty() ? 0 : sent ? 1 : 2;
     ps5::debug::mark(("forwarders: made " + r.folder + " for " + o.game_path).c_str());
     r.ok = true;
     return r;

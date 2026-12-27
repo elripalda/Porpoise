@@ -50,6 +50,11 @@ void Session::term()
     pool_ = -1; /* the WinHTTP session is shared and stays */
 }
 
+bool Session::yield()
+{
+    return true; /* (any number of them at once here) */
+}
+
 int Session::get(const std::string &url, std::vector<std::uint8_t> &out,
                  const std::function<bool(std::size_t)> &progress, std::size_t limit)
 {

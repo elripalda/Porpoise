@@ -2360,10 +2360,6 @@
   "section": "Library, sort and filter, memory cards"
  },
  {
-  "en": "Left and right change it; Circle is done.",
-  "section": "Library, sort and filter, memory cards"
- },
- {
   "en": "Changes show at once.",
   "section": "Library, sort and filter, memory cards"
  },
@@ -3152,7 +3148,7 @@
   "section": "Settings (2.0)"
  },
  {
-  "en": "Shows every frame on the TV's own refresh, for the smoothest motion. Off times frames with Porpoise's own clock instead.",
+  "en": "Shows every frame on the TV's own refresh, for the smoothest motion. Off times frames with Porpoise's own clock instead. Frame Generation needs it on.",
   "section": "Settings (2.0)"
  },
  {
@@ -4681,10 +4677,6 @@
  },
  {
   "en": "Dolphin lists none for this game. Your own codes go in /data/porpoise/cheats/{id}.ini.",
-  "section": "2.1.1: patches tab, widescreen status, game start reasons"
- },
- {
-  "en": "None for this game",
   "section": "2.1.1: patches tab, widescreen status, game start reasons"
  },
  {
@@ -7156,7 +7148,7 @@
   "section": "4.0 Beta 2: simpler Settings, Auto Boost, Star Cube, Smooth Edges, Player 1's Port"
  },
  {
-  "en": "Runs as it is",
+  "en": "Runs as It Is",
   "section": "4.0 Beta 2: simpler Settings, Auto Boost, Star Cube, Smooth Edges, Player 1's Port"
  },
  {
@@ -7416,7 +7408,7 @@
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "Change buttons",
+  "en": "Change Buttons",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -7484,7 +7476,7 @@
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "Motion and feel",
+  "en": "Motion and Feel",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -7537,10 +7529,6 @@
  },
  {
   "en": "Saved for just this game",
-  "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
- },
- {
-  "en": "Both hands",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -7612,10 +7600,6 @@
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "Test & tune",
-  "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
- },
- {
   "en": "The second DualSense isn't on yet.",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
@@ -7632,7 +7616,7 @@
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "Just this game",
+  "en": "Just This Game",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -7716,7 +7700,7 @@
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "Go straight in",
+  "en": "Go Straight In",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -7772,11 +7756,11 @@
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "Ignore other lights",
+  "en": "Ignore Other Lights",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "Right hand",
+  "en": "Right Hand",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -7800,7 +7784,7 @@
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "Nunchuk hand",
+  "en": "Nunchuk Hand",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -7809,10 +7793,6 @@
  },
  {
   "en": "Point at the middle first, then each corner. Hold still on each one and it's taken by itself.",
-  "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
- },
- {
-  "en": "Flick to shake",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -7836,7 +7816,7 @@
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "Save for",
+  "en": "Save For",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -7892,7 +7872,7 @@
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "Every Wii game",
+  "en": "Every Wii Game",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -7908,7 +7888,7 @@
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "Button set",
+  "en": "Button Set",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -7936,7 +7916,7 @@
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "Swing strength",
+  "en": "Swing Strength",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -7960,7 +7940,7 @@
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "How you hold it",
+  "en": "How You Hold It",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -8036,11 +8016,11 @@
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "Ball color",
+  "en": "Ball Color",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "How to connect",
+  "en": "How to Connect",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -8096,7 +8076,7 @@
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "Show the hub",
+  "en": "Show the Hub",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -8124,7 +8104,7 @@
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "Saved setups",
+  "en": "Saved Setups",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -8208,10 +8188,6 @@
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "Before this game",
-  "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
- },
- {
   "en": "The left DualSense is the Nunchuk: its stick",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
@@ -8240,7 +8216,7 @@
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "Left hand",
+  "en": "Left Hand",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -8252,7 +8228,7 @@
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "Aim with",
+  "en": "Aim With",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -8520,15 +8496,7 @@
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "Color and Border",
-  "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
- },
- {
   "en": "Crop",
-  "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
- },
- {
-  "en": "Extra bloom, color and the border beside a 4:3 picture. Cross opens it.",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -8788,7 +8756,7 @@
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
-  "en": "Porpoise 4.5 brings a new look. Pick the one you like best.",
+  "en": "Porpoise has a new look. Pick the one you like best.",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -8797,10 +8765,6 @@
  },
  {
   "en": "Or continue using the Porpoise Legacy theme",
-  "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
- },
- {
-  "en": "Welcome to Porpoise 4.5",
   "section": "4.5: the new look, Controller Hub, PlayStation Move, players 2-4, Triforce, display"
  },
  {
@@ -9616,7 +9580,7 @@
   "section": "5.0"
  },
  {
-  "en": "Makes a frame between each two of the game's: a 30 fps game is shown at 60, and at 120 Hz (see Display) a 60 fps game at 120. Adds a little lag and can smear fast motion. Needs V-Sync, or Refresh Rate set to VRR.",
+  "en": "Makes a frame between each two of the game's: a 30 fps game is shown at 60, and at 120 Hz (see Display) a 60 fps game at 120. Adds a little lag and can smear fast motion. Needs V-Sync on.",
   "section": "5.0"
  },
  {
@@ -10466,5 +10430,881 @@
  {
   "en": "Realistic shows each case as a real one: molded plastic, the cover under clear film, light that moves as it turns. Classic is the flat case from before.",
   "section": "5.1: Game Cases"
+ },
+ {
+  "en": "What's New in Porpoise 5.5",
+  "section": "5.5"
+ },
+ {
+  "en": "Built on Dolphin 2612, the newest version of the emulator inside Porpoise.",
+  "section": "5.5"
+ },
+ {
+  "en": "Shorter stutters when a game does something for the first time.",
+  "section": "5.5"
+ },
+ {
+  "en": "Four new screen filters: CRT Pi, CRT Lottes, Studio Monitor and Living Room TV.",
+  "section": "5.5"
+ },
+ {
+  "en": "Achievement sounds: Porpoise's own, or yours.",
+  "section": "5.5"
+ },
+ {
+  "en": "Studio Monitor",
+  "section": "5.5"
+ },
+ {
+  "en": "Living Room TV",
+  "section": "5.5"
+ },
+ {
+  "en": "Achievement Sounds",
+  "section": "5.5"
+ },
+ {
+  "en": "Player {n}: phone connected",
+  "section": "5.5"
+ },
+ {
+  "en": "Left and right show another player's code.",
+  "section": "5.5"
+ },
+ {
+  "en": "Scan for player {n}",
+  "section": "5.5"
+ },
+ {
+  "en": "Side Panels",
+  "section": "5.5"
+ },
+ {
+  "en": "What fills the bars beside a 4:3 picture: wood, old TVs, arcade cabinets, Porpoise's own. They show with Widescreen off. For your own, put 1920x1080 PNGs in /data/porpoise/borders.",
+  "section": "5.5"
+ },
+ {
+  "en": "What fills the bars beside a 4:3 picture. They show with Widescreen off.",
+  "section": "5.5"
+ },
+ {
+  "en": "Mods",
+  "section": "5.5"
+ },
+ {
+  "en": "Mods made for Riivolution go in /data/porpoise/mods, each in a folder of its own, as they would go on an SD card. Your game's file isn't changed.",
+  "section": "5.5"
+ },
+ {
+  "en": "None for This Game",
+  "section": "5.5"
+ },
+ {
+  "en": "Use Mods",
+  "section": "5.5"
+ },
+ {
+  "en": "From the mod {name}. Changes apply the next time the game starts.",
+  "section": "5.5"
+ },
+ {
+  "en": "Choice {n}",
+  "section": "5.5"
+ },
+ {
+  "en": "Allow Mismatched Regions",
+  "section": "5.5"
+ },
+ {
+  "en": "Keeps your System Language for a game from another region. Off: the game gets a language its own region has. Some games need it off to start.",
+  "section": "5.5"
+ },
+ {
+  "en": "Riivolution mods, on a page of their own in each game's settings.",
+  "section": "5.5"
+ },
+ {
+  "en": "A phone for every player: each of the four gets their own code.",
+  "section": "5.5"
+ },
+ {
+  "en": "Ten new side panels for 4:3 games, in wood, leather, metal and more.",
+  "section": "5.5"
+ },
+ {
+  "en": "Ten new screen filters, from CRTs to Comic, Cinema and Noir.",
+  "section": "5.5"
+ },
+ {
+  "en": "Comic",
+  "section": "5.5"
+ },
+ {
+  "en": "Painting",
+  "section": "5.5"
+ },
+ {
+  "en": "Cinema",
+  "section": "5.5"
+ },
+ {
+  "en": "Noir",
+  "section": "5.5"
+ },
+ {
+  "en": "Newsprint",
+  "section": "5.5"
+ },
+ {
+  "en": "Black-and-White TV",
+  "section": "5.5"
+ },
+ {
+  "en": "Porpoise Tide",
+  "section": "5.5"
+ },
+ {
+  "en": "Porpoise Ink",
+  "section": "5.5"
+ },
+ {
+  "en": "Walnut",
+  "section": "5.5"
+ },
+ {
+  "en": "Light Oak",
+  "section": "5.5"
+ },
+ {
+  "en": "Wood Paneling",
+  "section": "5.5"
+ },
+ {
+  "en": "Stitched Leather",
+  "section": "5.5"
+ },
+ {
+  "en": "Indigo Plastic",
+  "section": "5.5"
+ },
+ {
+  "en": "Hi-Fi Speakers",
+  "section": "5.5"
+ },
+ {
+  "en": "Cassette Deck",
+  "section": "5.5"
+ },
+ {
+  "en": "Rosewood Console TV",
+  "section": "5.5"
+ },
+ {
+  "en": "Remote + Nunchuk (DualSense)",
+  "section": "5.5"
+ },
+ {
+  "en": "Remote + Nunchuk (Navigation)",
+  "section": "5.5"
+ },
+ {
+  "en": "Two DualSense",
+  "section": "5.5"
+ },
+ {
+  "en": "Set Up Wii Remotes",
+  "section": "5.5"
+ },
+ {
+  "en": "Scan the code",
+  "section": "5.5"
+ },
+ {
+  "en": "Set Up Pointing",
+  "section": "5.5"
+ },
+ {
+  "en": "On the phone, in its settings",
+  "section": "5.5"
+ },
+ {
+  "en": "Pointer Steadiness",
+  "section": "5.5"
+ },
+ {
+  "en": "Calibrate the Pointer",
+  "section": "5.5"
+ },
+ {
+  "en": "Set It Level",
+  "section": "5.5"
+ },
+ {
+  "en": "For tilting and steering",
+  "section": "5.5"
+ },
+ {
+  "en": "All Settings",
+  "section": "5.5"
+ },
+ {
+  "en": "Grip, pointer, saved setups",
+  "section": "5.5"
+ },
+ {
+  "en": "Sign in a second user on the PS5 and turn their DualSense on: it's the Nunchuk.",
+  "section": "5.5"
+ },
+ {
+  "en": "What you're holding",
+  "section": "5.5"
+ },
+ {
+  "en": "Turn the DualSense on",
+  "section": "5.5"
+ },
+ {
+  "en": "Plays As",
+  "section": "5.5"
+ },
+ {
+  "en": "What the Wii game sees",
+  "section": "5.5"
+ },
+ {
+  "en": "Itself",
+  "section": "5.5"
+ },
+ {
+  "en": "Plug a Nunchuk or a Classic Controller into the Remote and the game sees it.",
+  "section": "5.5"
+ },
+ {
+  "en": "Real Wii Remotes connect through a DolphinBar on a USB port.",
+  "section": "5.5"
+ },
+ {
+  "en": "Player 1 plays with Two DualSense. Pick something else under Plays As for Player 1 to give Player 2 their own.",
+  "section": "5.5"
+ },
+ {
+  "en": "What {who} is holding",
+  "section": "5.5"
+ },
+ {
+  "en": "Frame Generation Rate",
+  "section": "5.5"
+ },
+ {
+  "en": "Up to 3x",
+  "section": "5.5"
+ },
+ {
+  "en": "Up to 4x",
+  "section": "5.5"
+ },
+ {
+  "en": "How many frames are shown for each of the game's. On a 120 Hz TV, 4x takes a 30 fps game to 120 and 3x a 20 fps one to 60. A 60 fps game gets 120 with any of them. More frames cost the GPU more, so lower the internal resolution if the game slows down. Lossless Scaling always makes 2x.",
+  "section": "5.5"
+ },
+ {
+  "en": "on",
+  "section": "5.5"
+ },
+ {
+  "en": "off",
+  "section": "5.5"
+ },
+ {
+  "en": "Couldn't pick up where you left off, so the game started from the beginning",
+  "section": "5.5"
+ },
+ {
+  "en": "A simpler Controller Hub: pick what you're holding, then what the game sees.",
+  "section": "5.5"
+ },
+ {
+  "en": "Frame Generation up to 4x: a 30 fps game at 120 on a 120 Hz TV.",
+  "section": "5.5"
+ },
+ {
+  "en": "Ten new side panels for 4:3 games and ten new screen filters.",
+  "section": "5.5"
+ },
+ {
+  "en": "Sign In to RetroAchievements",
+  "section": "5.5"
+ },
+ {
+  "en": "For Porpoise on your PS5.",
+  "section": "5.5"
+ },
+ {
+  "en": "You're Signed In",
+  "section": "5.5"
+ },
+ {
+  "en": "Look at the TV. You can close this page.",
+  "section": "5.5"
+ },
+ {
+  "en": "Open the sign-in on the TV again.",
+  "section": "5.5"
+ },
+ {
+  "en": "Can't reach the PS5. Is the phone on the same Wi-Fi?",
+  "section": "5.5"
+ },
+ {
+  "en": "Your Password",
+  "section": "5.5"
+ },
+ {
+  "en": "Your RetroAchievements Username",
+  "section": "5.5"
+ },
+ {
+  "en": "Signing in as {user}. Porpoise keeps a sign-in token, never your password.",
+  "section": "5.5"
+ },
+ {
+  "en": "The name you use at retroachievements.org",
+  "section": "5.5"
+ },
+ {
+  "en": "1 unlocked",
+  "section": "5.5"
+ },
+ {
+  "en": "{n} unlocked",
+  "section": "5.5"
+ },
+ {
+  "en": "1 completed",
+  "section": "5.5"
+ },
+ {
+  "en": "{n} completed",
+  "section": "5.5"
+ },
+ {
+  "en": "Completed",
+  "section": "5.5"
+ },
+ {
+  "en": "Last Unlocked",
+  "section": "5.5"
+ },
+ {
+  "en": "Play a game with achievements, and what you unlock shows here.",
+  "section": "5.5"
+ },
+ {
+  "en": "My Achievements",
+  "section": "5.5"
+ },
+ {
+  "en": "Checking your name and password with RetroAchievements.",
+  "section": "5.5"
+ },
+ {
+  "en": "Your phone is connected. Type your username and password there, then tap Sign In.",
+  "section": "5.5"
+ },
+ {
+  "en": "Finish on Your Phone",
+  "section": "5.5"
+ },
+ {
+  "en": "Earn achievements as you play. They pop up like PS5 trophies. Softcore only.",
+  "section": "5.5"
+ },
+ {
+  "en": "Use Your Phone",
+  "section": "5.5"
+ },
+ {
+  "en": "Use the Controller",
+  "section": "5.5"
+ },
+ {
+  "en": "Getting ready…",
+  "section": "5.5"
+ },
+ {
+  "en": "Scan the code with your phone's camera.",
+  "section": "5.5"
+ },
+ {
+  "en": "Sign in there.",
+  "section": "5.5"
+ },
+ {
+  "en": "The phone and the PS5 need the same Wi-Fi.",
+  "section": "5.5"
+ },
+ {
+  "en": "Not Set",
+  "section": "5.5"
+ },
+ {
+  "en": "New here? Make a free account at retroachievements.org",
+  "section": "5.5"
+ },
+ {
+  "en": "Unlocked",
+  "section": "5.5"
+ },
+ {
+  "en": "Missable",
+  "section": "5.5"
+ },
+ {
+  "en": "Progression",
+  "section": "5.5"
+ },
+ {
+  "en": "Win Condition",
+  "section": "5.5"
+ },
+ {
+  "en": "Latest First",
+  "section": "5.5"
+ },
+ {
+  "en": "Rarest First",
+  "section": "5.5"
+ },
+ {
+  "en": "Most Points First",
+  "section": "5.5"
+ },
+ {
+  "en": "Turn Off V-Sync?",
+  "section": "5.5"
+ },
+ {
+  "en": "Frame Generation is on, and it needs V-Sync. If you turn V-Sync off, Frame Generation turns off too.",
+  "section": "5.5"
+ },
+ {
+  "en": "Turn Both Off",
+  "section": "5.5"
+ },
+ {
+  "en": "Turn On V-Sync Too?",
+  "section": "5.5"
+ },
+ {
+  "en": "Frame Generation needs V-Sync, and it's off. Turn it on, or Frame Generation can't run.",
+  "section": "5.5"
+ },
+ {
+  "en": "Turn Both On",
+  "section": "5.5"
+ },
+ {
+  "en": "Keep V-Sync On",
+  "section": "5.5"
+ },
+ {
+  "en": "Achievement Unlocked",
+  "section": "5.5"
+ },
+ {
+  "en": "Looking up your library…",
+  "section": "5.5"
+ },
+ {
+  "en": "Getting Its Achievements…",
+  "section": "5.5"
+ },
+ {
+  "en": "Sign In to See Its Achievements",
+  "section": "5.5"
+ },
+ {
+  "en": "RetroAchievements has achievements for many GameCube and Wii games. With a free account they show here, before you ever start the game.",
+  "section": "5.5"
+ },
+ {
+  "en": "Couldn't Reach RetroAchievements",
+  "section": "5.5"
+ },
+ {
+  "en": "Check the PS5's internet connection, then try again.",
+  "section": "5.5"
+ },
+ {
+  "en": "No Achievements Yet",
+  "section": "5.5"
+ },
+ {
+  "en": "RetroAchievements has none for this game, or knows it by another name. Start it once, and Porpoise asks with the disc itself.",
+  "section": "5.5"
+ },
+ {
+  "en": "Nothing Left to Unlock Here",
+  "section": "5.5"
+ },
+ {
+  "en": "Unlocked ones are hidden. Square shows them.",
+  "section": "5.5"
+ },
+ {
+  "en": "Hide Unlocked",
+  "section": "5.5"
+ },
+ {
+  "en": "Show Unlocked",
+  "section": "5.5"
+ },
+ {
+  "en": "Points",
+  "section": "5.5"
+ },
+ {
+  "en": "Games Started",
+  "section": "5.5"
+ },
+ {
+  "en": "Account",
+  "section": "5.5"
+ },
+ {
+  "en": "Backdrops",
+  "section": "5.5"
+ },
+ {
+  "en": "Banners",
+  "section": "5.5"
+ },
+ {
+  "en": "Icons",
+  "section": "5.5"
+ },
+ {
+  "en": "Logos",
+  "section": "5.5"
+ },
+ {
+  "en": "Logo",
+  "section": "5.5"
+ },
+ {
+  "en": "From SteamGridDB",
+  "section": "5.5"
+ },
+ {
+  "en": "Goes on the Icon",
+  "section": "5.5"
+ },
+ {
+  "en": "Goes on the Background",
+  "section": "5.5"
+ },
+ {
+  "en": "Goes on Its Page as the Logo",
+  "section": "5.5"
+ },
+ {
+  "en": "No Game by That Name",
+  "section": "5.5"
+ },
+ {
+  "en": "Nothing of This Kind Yet",
+  "section": "5.5"
+ },
+ {
+  "en": "Triangle looks for another name.",
+  "section": "5.5"
+ },
+ {
+  "en": "SteamGridDB Didn't Take Your Key",
+  "section": "5.5"
+ },
+ {
+  "en": "Cross opens the key's page, to put in a new one.",
+  "section": "5.5"
+ },
+ {
+  "en": "Too many requests just now. Try again in a minute.",
+  "section": "5.5"
+ },
+ {
+  "en": "Couldn't reach SteamGridDB. Try again.",
+  "section": "5.5"
+ },
+ {
+  "en": "Add Your SteamGridDB Key",
+  "section": "5.5"
+ },
+ {
+  "en": "Get your free key first, then paste it here.",
+  "section": "5.5"
+ },
+ {
+  "en": "Get Your Key at steamgriddb.com",
+  "section": "5.5"
+ },
+ {
+  "en": "API Key",
+  "section": "5.5"
+ },
+ {
+  "en": "SteamGridDB API Key",
+  "section": "5.5"
+ },
+ {
+  "en": "Send to the PS5",
+  "section": "5.5"
+ },
+ {
+  "en": "Porpoise keeps the key on your PS5 and sends it to SteamGridDB only.",
+  "section": "5.5"
+ },
+ {
+  "en": "Your Key Works",
+  "section": "5.5"
+ },
+ {
+  "en": "Open the key's page on the TV again.",
+  "section": "5.5"
+ },
+ {
+  "en": "SteamGridDB doesn't know that key. Copy it again.",
+  "section": "5.5"
+ },
+ {
+  "en": "That picture didn't download. Try it again.",
+  "section": "5.5"
+ },
+ {
+  "en": "Your SteamGridDB Key",
+  "section": "5.5"
+ },
+ {
+  "en": "Icons, banners, backdrops and logos for your home screen, made by its community. The key is free.",
+  "section": "5.5"
+ },
+ {
+  "en": "Tap the link, sign in to SteamGridDB, and copy your API key.",
+  "section": "5.5"
+ },
+ {
+  "en": "Paste it and tap Send to the PS5.",
+  "section": "5.5"
+ },
+ {
+  "en": "On a computer, open steamgriddb.com, sign in, then Preferences and API. Make a key there and type it here.",
+  "section": "5.5"
+ },
+ {
+  "en": "Type a New Key",
+  "section": "5.5"
+ },
+ {
+  "en": "Type the Key",
+  "section": "5.5"
+ },
+ {
+  "en": "Remove This Key",
+  "section": "5.5"
+ },
+ {
+  "en": "Your key is in, ending in {end}.",
+  "section": "5.5"
+ },
+ {
+  "en": "32 letters and numbers, exactly as SteamGridDB shows them.",
+  "section": "5.5"
+ },
+ {
+  "en": "By {name}",
+  "section": "5.5"
+ },
+ {
+  "en": "Downloading…",
+  "section": "5.5"
+ },
+ {
+  "en": "Which Game?",
+  "section": "5.5"
+ },
+ {
+  "en": "Which Game",
+  "section": "5.5"
+ },
+ {
+  "en": "Look for Another Name",
+  "section": "5.5"
+ },
+ {
+  "en": "Change the Key",
+  "section": "5.5"
+ },
+ {
+  "en": "Change the Name",
+  "section": "5.5"
+ },
+ {
+  "en": "Its logo appears on its own a few seconds after you install it.",
+  "section": "5.5"
+ },
+ {
+  "en": "Its logo needs the ELF loader, which didn't answer. Porpoise tries again each time it starts.",
+  "section": "5.5"
+ },
+ {
+  "en": "Icons, banners, backdrops and logos for home screen tiles, from SteamGridDB's community. It needs your own API key, free with an account there. Porpoise sends it to SteamGridDB only.",
+  "section": "5.5"
+ },
+ {
+  "en": "Key {end}",
+  "section": "5.5"
+ },
+ {
+  "en": "Add Key…",
+  "section": "5.5"
+ },
+ {
+  "en": "That picture can't be used",
+  "section": "5.5"
+ },
+ {
+  "en": "Play Game",
+  "section": "5.5"
+ },
+ {
+  "en": "The logo takes the name's place on the tile's page.",
+  "section": "5.5"
+ },
+ {
+  "en": "Your PS5's home screen, as it will look.",
+  "section": "5.5"
+ },
+ {
+  "en": "None (the Name)",
+  "section": "5.5"
+ },
+ {
+  "en": "Search Its Art…",
+  "section": "5.5"
+ },
+ {
+  "en": "Tile Name",
+  "section": "5.5"
+ },
+ {
+  "en": "What the home screen calls it. Empty: the game's own name.",
+  "section": "5.5"
+ },
+ {
+  "en": "Home Screen Art",
+  "section": "5.5"
+ },
+ {
+  "en": "{site}'s community hasn't made any for this game.",
+  "section": "5.5"
+ },
+ {
+  "en": "{site} Is Busy",
+  "section": "5.5"
+ },
+ {
+  "en": "Couldn't Reach {site}",
+  "section": "5.5"
+ },
+ {
+  "en": "Looking on {site}…",
+  "section": "5.5"
+ },
+ {
+  "en": "The game's name, as {site} would have it.",
+  "section": "5.5"
+ },
+ {
+  "en": "From LaunchBox",
+  "section": "5.5"
+ },
+ {
+  "en": "View Achievements",
+  "section": "5.5"
+ },
+ {
+  "en": "Remove…",
+  "section": "5.5"
+ },
+ {
+  "en": "Home Screen Tiles",
+  "section": "5.5"
+ },
+ {
+  "en": "Remove Its Home Screen Tile",
+  "section": "5.5"
+ },
+ {
+  "en": "Takes the tile off the home screen and deletes its folder in /data/homebrew, so it doesn't come back. The game, its saves and its settings stay.",
+  "section": "5.5"
+ },
+ {
+  "en": "Remove This Tile?",
+  "section": "5.5"
+ },
+ {
+  "en": "{game}'s tile goes from the home screen, and its folder in /data/homebrew with it, so it doesn't come back. The game, its saves and its settings stay.",
+  "section": "5.5"
+ },
+ {
+  "en": "The tile couldn't be removed",
+  "section": "5.5"
+ },
+ {
+  "en": "Tile Removed",
+  "section": "5.5"
+ },
+ {
+  "en": "It leaves the home screen in a few seconds.",
+  "section": "5.5"
+ },
+ {
+  "en": "Its folder is gone, so it won't come back. The ELF loader didn't answer, so the tile is still on the home screen. Delete it there, or leave it: Porpoise takes it off the next time it starts with the loader on.",
+  "section": "5.5"
+ },
+ {
+  "en": "The tile's icon, the background behind it and the logo on its page, seen as the home screen shows them: the cover, a screenshot, art from SteamGridDB and LaunchBox, or your own pictures.",
+  "section": "5.5"
+ },
+ {
+  "en": "Art from SteamGridDB.com, the LaunchBox Games Database and their communities, for home screen tiles. The logos follow Art Swap by Gary Riches.",
+  "section": "5.5"
+ },
+ {
+  "en": "The sound an achievement makes: the PS5's, as its own trophies do, RetroAchievements' or Porpoise's. For sounds of your own, choose Porpoise and put achievement-unlock.wav, achievement-complete.wav or achievement-start.wav in /data/porpoise/sounds.",
+  "section": "5.5"
+ },
+ {
+  "en": "Color and Side Panels",
+  "section": "5.5"
+ },
+ {
+  "en": "Extra bloom, color and the side panels of a 4:3 picture. Cross opens it.",
+  "section": "5.5"
+ },
+ {
+  "en": "Report",
+  "section": "5.5"
+ },
+ {
+  "en": "Games get their shaders ready before they start, so they play smoother from the first minute.",
+  "section": "5.5"
+ },
+ {
+  "en": "See a game's achievements before you play it, and earn them with the PS5's own pop-ups.",
+  "section": "5.5"
+ },
+ {
+  "en": "Home screen tiles with art and logos from SteamGridDB and LaunchBox.",
+  "section": "5.5"
  }
 ]

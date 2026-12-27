@@ -378,10 +378,10 @@ void App::draw_welcome(double time)
     g.set_layer(0, 24.0f * (1.0f - in), in);
     /* The wordmark's dolphin (the boot lands it here on a first start). */
     draw_welcome_mark(960, 104, 132, ink_tone, in);
-    g.text_mid(Font::ExtraBold, ts(58), 960, 202, kWhite, Align::Center, tr("Welcome to Porpoise 4.5"));
+    g.text_mid(Font::ExtraBold, ts(58), 960, 202, kWhite, Align::Center, tr("Welcome to Porpoise"));
     if (welcome_upgrade_)
         g.text_mid(Font::SemiBold, ts(28), 960, 260, with_alpha(kWhite, 0.82f), Align::Center,
-                   tr("Porpoise 4.5 brings a new look. Pick the one you like best."));
+                   tr("Porpoise has a new look. Pick the one you like best."));
     else
         g.text_mid(Font::SemiBold, ts(28), 960, 260, with_alpha(kWhite, 0.82f), Align::Center,
 #ifdef PORPOISE_DESKTOP
@@ -393,11 +393,9 @@ void App::draw_welcome(double time)
                tr("Choose a look. You can change it any time in Settings > Interface."));
     g.set_tone(false);
 
-    /* The three cards; the chosen one lifts, and a light glides under it. */
-    const float w = 500, h = 520, gap = 560, cy = 610;
-    const float on_cards = 1.0f - welcome_legacy_;
+    /* The three cards; the chosen one lifts. */
+    const float w = 500, h = 520, gap = 560, cy = 624; /* (the lifted card clear of the line above) */
     g.set_layer();
-    g.blob(960 + (welcome_glide_ - 1.0f) * gap, cy + h * 0.5f + 22, w * 1.3f, 64, rgba(0x5CD3FF, 0.30f * in * on_cards));
     for (int i = 0; i < 3; ++i)
     {
         const float arrive = calm ? 1.0f : ease((welcome_time_ - 0.15f - 0.12f * float(i)) / 0.5f);

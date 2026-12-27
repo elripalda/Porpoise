@@ -56,7 +56,7 @@ const Field kFields[] = {
     {"smaa", &Settings::smaa, nullptr, 0, 2},
     {"dynamic_res", nullptr, &Settings::dynamic_res, 0, 1},
     {"resampling", &Settings::resampling, nullptr, 0, 6},
-    {"screen_filter", &Settings::screen_filter, nullptr, 0, 18},
+    {"screen_filter", &Settings::screen_filter, nullptr, 0, 28},
     {"filter_strength", &Settings::filter_strength, nullptr, 1, 10},
     {"bloom", &Settings::bloom, nullptr, 0, 3},
     {"color_saturation", &Settings::color_saturation, nullptr, 0, 10},
@@ -104,6 +104,8 @@ const Field kFields[] = {
     {"music_volume", &Settings::music_volume, nullptr, 0, 10},
     {"menu_sounds", nullptr, &Settings::menu_sounds, 0, 1},
     {"sound_set", &Settings::sound_set, nullptr, 0, 2},
+    {"ra_sound", &Settings::ra_sound, nullptr, 0, 3},
+    {"ra_hide_unlocked", nullptr, &Settings::ra_hide_unlocked, 0, 1},
     {"sounds_volume", &Settings::sounds_volume, nullptr, 0, 10},
     {"button_layout", &Settings::button_layout, nullptr, 0, 5},
     {"invert_main", &Settings::invert_main, nullptr, 0, 3},
@@ -136,6 +138,7 @@ const Field kFields[] = {
     {"microphone", nullptr, &Settings::microphone, 0, 1},
     {"wii_widescreen", nullptr, &Settings::wii_widescreen, 0, 1},
     {"pal60", nullptr, &Settings::pal60, 0, 1},
+    {"region_free", nullptr, &Settings::region_free, 0, 1},
     {"sensor_bar", &Settings::sensor_bar, nullptr, 0, 1},
     {"wii_menu_boot", nullptr, &Settings::wii_menu_boot, 0, 1},
     {"gc_bios", nullptr, &Settings::gc_bios, 0, 1},
@@ -571,7 +574,7 @@ bool Settings::save(const std::string &path) const
     }
     for (const std::string &folder : folders)
         std::fprintf(f, "folder = %s\n", folder.c_str());
-    return finish_atomic(f, path);
+    return finish_atomic_soon(f, path);
 }
 
 bool Settings::save_keys(const std::string &path, const std::vector<std::string> &keys) const
@@ -599,7 +602,7 @@ bool Settings::save_keys(const std::string &path, const std::vector<std::string>
         else if (is_dolphin_key(k) && !get(k).empty())
             std::fprintf(f, "%s = %s\n", k.c_str(), get(k).c_str());
     }
-    return finish_atomic(f, path);
+    return finish_atomic_soon(f, path);
 }
 
 std::vector<std::string> Settings::keys_in(const std::string &path)

@@ -161,7 +161,6 @@ void App::draw_cheat_cards(const std::vector<int> &section_rows, float px, float
                     lit ? rgba(0xBDF5D8) : (focus ? rgba(0x8BD9FF) : rgba(0x3D5AB0, 0.85f)), focus ? 2.0f : 1.4f,
                     lit ? 10 : 0);
             const float kx = lit ? sx + tw - th * 0.5f : sx + th * 0.5f;
-            g.blob(kx, sy, th * 0.9f, th * 0.9f, rgba(0xFFFFFF, lit ? 0.35f : 0.15f));
             g.panel(kx - th * 0.38f, sy - th * 0.38f, th * 0.76f, th * 0.76f, lit ? kWhite : rgba(0xA9B8E8), 1,
                     th * 0.38f);
         }

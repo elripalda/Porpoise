@@ -247,10 +247,9 @@ void App::draw_shots(double time)
         return;
     }
 
-    g.text(Font::Bold, ts(54), 90, 132, kWhite, Align::Left, tr("Screenshots"));
-    g.text(Font::SemiBold, ts(30), 92, 200, kLavender, Align::Left,
-           (one_game && n > 0 ? shots_.front().title + "   \xE2\x80\xA2   " : std::string()) +
-               plural(n, "1 screenshot", "{n} screenshots"));
+    const float page_dy = g.layer_dy();
+    page_heading(tr("Screenshots"), (one_game && n > 0 ? shots_.front().title + "   \xE2\x80\xA2   " : std::string()) +
+                                        plural(n, "1 screenshot", "{n} screenshots"));
     if (n == 0)
     {
         g.panel(460, 360, 1000, 300, rgba(0x13256F, 0.55f), 0.6f, kR, rgba(0x5A8CFF, 0.9f), 2.0f, 0, 0.2f);
@@ -258,6 +257,7 @@ void App::draw_shots(double time)
         g.text(Font::Regular, ts(25), 960, 500, kSoft, Align::Center,
                fit(g, Font::Regular, ts(25), tr("In a game, press touch pad + Square, or open its menu and choose Take Screenshot."), 900));
         g.text(Font::SemiBold, ts(24), 960, 560, kIcy, Align::Center, data_dir_ + "/screenshots");
+        g.set_layer(g.layer_dx(), page_dy, g.layer_fade());
         draw_prompts({{Glyph::Circle, "Back"}}, {}, "");
         return;
     }
@@ -318,6 +318,7 @@ void App::draw_shots(double time)
         g.glyph(Glyph::Arrow, 960, kShotY - 40, 24, rgba(0x58B8FF), 0);
     if (shot_first_ + kShotRows < rows_total)
         g.glyph(Glyph::Arrow, 960, kShotY + kShotRows * (kShotH + kShotGapY) - 10, 24, rgba(0x58B8FF), kPi);
+    g.set_layer(g.layer_dx(), page_dy, g.layer_fade());
     char pos[32];
     std::snprintf(pos, sizeof pos, "%02d / %02d", shot_sel_ + 1, n);
     draw_prompts({{Glyph::DPad, "Browse"}, {Glyph::Cross, "View"}},

@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/elripalda/Porpoise-Dolphin-Emulator-for-PS5/releases/latest"><b>Download Porpoise 5.1</b></a> ·
+  <a href="https://github.com/elripalda/Porpoise-Dolphin-Emulator-for-PS5/releases/latest"><b>Download Porpoise 5.5</b></a> ·
   <a href="#install">Install</a> ·
   <a href="#controls">Controls</a> ·
   <a href="BUILDING.md">Build from source</a> ·
@@ -34,6 +34,23 @@ graphics go through Vulkan on Mesa's RADV driver.
 
 It plays your own GameCube and Wii disc backups. It doesn't include any games,
 BIOS or firmware files.
+
+### New in 5.5
+- **Dolphin 2612**, the newest Dolphin core: shorter stutters, Dolphin's latest
+  fixes, and shaders that are ready before a game starts.
+- **Smoother menus**, with one look for every pop-up in every theme.
+- **A new Controller Hub:** pick what you're holding, then what the game sees.
+  Each player's phone has a code of its own.
+- **Achievements** you can see before you play a game, with pop-ups like the
+  PS5's own trophies and a sign-in from your phone.
+- **Home screen tiles** with art and logos from SteamGridDB and LaunchBox, and a
+  new icon and backdrop for Porpoise.
+- **Frame Generation up to 4x**, for a 30 fps game at 120 on a 120 Hz TV.
+- **Mods** made for Riivolution, with a page of their own in each game's
+  settings.
+- **Ten new side panels** for 4:3 games and **ten new screen filters**.
+- **An installer**, for setting Porpoise up in one step, and **firmware 14.00 to
+  14.42** (see [below](#firmware-1400-to-1442)).
 
 ### New in 5.1
 - **Your phone as a Wii Remote:** scan a code and the phone is a Wii Remote
@@ -74,6 +91,25 @@ BIOS or firmware files.
   `.png` / `.jpg` (from `/data/porpoise/home-art` or a USB drive). Fill the
   space and move and zoom it with the left stick and R2 / L2, or show it whole
   over a blur, white, black or a Porpoise pattern.
+- **SteamGridDB:** icons, covers, banners, backdrops and logos made by
+  [its community](https://www.steamgriddb.com), found by the game's name (or
+  another one you type). It needs your own API key, free with an account there:
+  scan the code and paste it on your phone, or type it. Porpoise keeps it in
+  `/data/porpoise/steamgriddb.ini` and sends it to SteamGridDB only.
+- **LaunchBox:** 16:9 backdrops, screenshots, covers, banners and logos from the
+  [LaunchBox Games Database](https://gamesdb.launchbox-app.com), with no key.
+  L2 / R2 switch between the two. LaunchBox has no official service for other
+  apps, so this uses what its own site does and may need an update if that
+  changes.
+- **Removing a tile:** **Home Screen → Remove Its Home Screen Tile** in the
+  game's settings, or **Settings → Games → Home Screen Tiles** for the list of
+  them all. It deletes the tile's folder in `/data/homebrew` as well, so
+  ShadowMountPlus doesn't put it back. The game, its saves and its settings
+  stay. The tile itself is taken off through your jailbreak's ELF loader; without
+  one, delete it on the home screen once and it stays gone.
+- **A logo** takes the name's place on the tile's page, as store games have.
+  It goes through your jailbreak's ELF loader and shows a few seconds after you
+  install the tile. **Tile Name** changes what the home screen calls it.
 
 ### Revolution theme
 - **Settings → Interface → Theme** switches between **Porpoise** (the cover
@@ -116,20 +152,29 @@ BIOS or firmware files.
   or Classic.
 
 ### RetroAchievements (softcore)
-- **Your lists:** the in-game menu's **Achievements** tab shows every
-  achievement for the game you're playing, unlocked or not, with its badge,
-  points and rarity. In the library, **Square** on a game's Details shows its
-  list as of your last play.
+- **Your achievements:** press **Square** on a game's page for all of its
+  badges, with filters (all, unlocked, locked, missable), three ways to sort
+  and a card for the one you're on: points, date and how many players have it.
+  **Square** there hides the ones you've unlocked. Games you haven't played show
+  theirs too, once you're signed in: Porpoise finds the game by its name, so it
+  doesn't matter which format your file is in. **My Achievements**
+  (RetroAchievements in the side menu) has all of your games that have a set
+  and what you unlocked last. In a game, they're in the menu's
+  **Achievements** tab.
 - Earn [RetroAchievements](https://retroachievements.org) as you play. In the
   library, press **L1 + Square** (or go to Settings → Games →
-  RetroAchievements) and sign in with your RetroAchievements account; the
-  panel has its own on-screen keyboard. Porpoise keeps a sign-in token, never
+  RetroAchievements) and sign in with your RetroAchievements account: **scan
+  the code and type on your phone**, or use the controller. Your phone says
+  once that the page isn't private, because the PS5 makes its own certificate;
+  the page is on your home network only. Porpoise keeps a sign-in token, never
   your password, in `/data/porpoise/retroachievements.ini`. Until you sign in,
   nothing connects.
 - **Unlocks pop up like PS5 trophies:** the badge, the title and the trophy
   sound, in the Trophies notifications (your trophy notification settings
   apply). Completing a game plays the platinum sound, and each game starts
   with a popup of how many you've unlocked.
+  Open one with the PS button and, back in the game, its menu comes up on
+  that achievement.
 - The popups go through your jailbreak's **ELF loader** (port 9021, as etaHEN
   and the ELF loader payloads have); without one, Porpoise draws them over the
   game itself.
@@ -230,23 +275,27 @@ System.
   (in-game menu → Graphics → *Save as a setup*) and use it on any other game,
   from the in-game menu or the game's settings.
 
-### Screen filters and borders
+### Screen filters and side panels
 - **Screen filters:** *Smooth*, *Sharp*, *Sharpen (CAS)*, *CRT* (scanlines and an
   aperture grille), *Arcade CRT* (a curved tube with rounded corners), *VHS*
   (tracking wobble, color bleed and tape noise), *Soft VHS* (soft, faded
   color and a gentle glow, no glitches), *8-Bit* and *16-Bit* (a small palette,
   big pixels and dithering), *Pocket* (a four-green handheld screen),
   *Scanlines*, *Shadow Mask*, *LCD*, *FSR 1* (AMD's upscaler), *NTSC Composite*,
-  *Aperture Grille* and *Smooth Edges* (FXAA),
-  each with a strength. Enhancements adds Extra Bloom and saturation, contrast
+  *Aperture Grille*, *Smooth Edges* (FXAA), *CRT Pi*, *CRT Lottes*, *Studio
+  Monitor*, *Living Room TV*, *Comic*, *Painting*, *Cinema*, *Noir*, *Newsprint*
+  and *Black-and-White TV*, each with a strength. Enhancements adds Extra Bloom and saturation, contrast
   and warmth.
-- **Borders** fill the bars beside a 4:3 picture when widescreen is off:
+- **Side Panels** fill the bars beside a 4:3 picture when widescreen is off:
   *Porpoise* (the logo and name), *Porpoise Glass*, *Midnight*, *Frost*,
   *Carbon*, three cabinets with a curved opening — *Arcade Cabinet*,
   *Retro Cabinet* (wood and 70s stripes) and *Synthwave Cabinet* (a striped
   sun and a neon grid) — TVs and a monitor from different eras (*80s TV*,
-  *Wood-Grain TV*, *90s TV*, *Black TV*, *Beige Monitor*), and *Revolution*
-  and *Star Cube* to match those themes.
+  *Wood-Grain TV*, *90s TV*, *Black TV*, *Beige Monitor*), wood
+  (*Walnut*, *Light Oak*, *Wood Paneling*, *Rosewood Console TV*), *Hi-Fi
+  Speakers*, *Cassette Deck*, *Stitched Leather*, *Indigo Plastic*, *Porpoise
+  Tide* and *Porpoise Ink*, and *Revolution* and *Star Cube* to match those
+  themes.
   **Make your own:** a 1920×1080 PNG, transparent where the picture shows (the
   4:3 picture fills x 240–1680), in `/data/porpoise/borders/`. It appears in
   the list by its file name.
@@ -269,7 +318,7 @@ RetroAchievements set:
   Screenshot**, **Fast forward** (2x or 4x), **Change Disc** (a game's other
   disc, or an expansion's), Start Over, Quit to library and Close Porpoise.
 - **Video:** resolution, Frame Generation and Steady 30 FPS, widescreen, aspect ratio, anti-aliasing, anisotropic
-  filtering, screen filter and strength, border. The **FPS Counter** (on the
+  filtering, screen filter and strength, side panels. The **FPS Counter** (on the
   Game tab) is Off, On, or Advanced: the frame time, a chart of the last
   frames, the lowest rate, the internal resolution, the output and frame
   generation.
@@ -362,7 +411,8 @@ Settings → Audio, for every game or one (and the in-game menu's **Audio** tab)
   for swings and steering.
 - **Set Up Pointing** on the phone matches it to your TV in five taps. Turn the
   phone on its side for games that hold the Remote sideways.
-- Up to four phones, iPhone and Android, nothing to install. The full guide is
+- Up to four phones, iPhone and Android, nothing to install. Left and right on
+  that screen show the code for player 1, 2, 3 or 4. The full guide is
   in [docs/phone-remote.md](docs/phone-remote.md).
 
 ## Requirements
@@ -387,16 +437,34 @@ still runs games from its own folder (`/app0/porpoise/games`).
 
 Tried another one? Tell us how it went on the Discord.
 
-**Firmware 14.00 to 14.23:** new jailbreaks for these came out in December
-2026. Nothing in Porpoise is tied to a firmware version, so it should run
-wherever your jailbreak can start homebrew, but it hasn't been confirmed there
-yet. If you try it, tell us how it went on the Discord, with your firmware and
-jailbreak.
+### Firmware 14.00 to 14.42
+
+New jailbreaks came out for these in December 2026. Porpoise itself isn't tied
+to a firmware version, and since 5.5 its payloads (the installer, the pop-ups,
+the PS3 Eye helper and the home screen tiles) know 14.00 to 14.42 too.
+
+| Jailbreak | Porpoise | What to do |
+| --- | --- | --- |
+| nexHEN | Supported | Nothing: Porpoise asks it for access as it opens. |
+| ElNino with ElKerninoStuff | Supported | Load both, then ShadowMountPlus (or your usual method) for the homebrew titles. |
+
+These are new for everyone, so tell us how it goes on the Discord, with your
+firmware and jailbreak.
 - **Your own games**, as backups you made from discs you own. Porpoise
   includes no games and no system files of any kind.
 - Optional: an internet connection on the console, for box art and game info.
 
 ## Install
+
+**In one step:** send **`Porpoise-<version>-Installer.elf`** to the PS5 with your payload
+sender (port 9021 with elfldr or etaHEN). A notification says it's running, and
+another when it's done. It copies Porpoise to `/data/homebrew/PPSA99764` and
+adds it to the home screen right away. If you use ShadowMountPlus, it looks after
+the tile from then on. Sending it again updates Porpoise. If your sender only passes on part of the file, put
+the same `.elf` on a USB drive, plug it in and send it again. What it did is
+written to `/data/porpoise/installer.txt`.
+
+**By hand:**
 
 1. Download the Porpoise zip (**`Porpoise-<version>.zip`**) from the
    [latest release](https://github.com/elripalda/Porpoise-Dolphin-Emulator-for-PS5/releases/latest) and
@@ -557,6 +625,22 @@ that have them (about fifty), and in the in-game menu's Graphics tab:
 They're off until you choose them, and take effect the next time the game
 starts.
 
+### Mods
+
+Mods made for Riivolution (Wii) work without an SD card or a changed disc:
+
+1. Copy the mod to `/data/porpoise/mods/`, in a folder of its own, laid out as
+   it would be on an SD card (a `riivolution` folder with the `.xml`, beside
+   the mod's files).
+2. Open the game's settings, then **Mods**, and choose from what the mod offers.
+3. Start the game.
+
+**Use Mods** turns them all off for a game without losing your choices. Your
+game's file isn't changed. A hacked game that is already a disc file needs none
+of this: put it with your other games. If it shares its ID with the original,
+give it its own cover by naming a PNG after the file in
+`/data/porpoise/covers/`.
+
 ### Your own cheats
 
 Put a game's codes in **`/data/porpoise/cheats/<game ID>.ini`** (the 6-letter
@@ -585,7 +669,7 @@ any code.
 | **L2 / R2** | – | Previous / next game | – |
 | **Right stick** | – | Turn the box | – |
 | **L1 / R1** | Switch tabs: Library, Memory Cards, Settings | | |
-| **L1 + Square** | RetroAchievements: sign in or out | | |
+| **L1 + Square** | RetroAchievements: sign in, or your account | | |
 
 ### In a game
 
@@ -628,7 +712,9 @@ becomes the next player, up to four, and can join in the middle of a game.
 | `/data/porpoise/saves/` | Dolphin's data, including the memory cards (`User/GC/<region>/Card A`, `Card B`) |
 | `/data/porpoise/game-settings/` | Each game's own settings |
 | `/data/porpoise/states/` | Save states, three per game, with their pictures |
-| `/data/porpoise/borders/` | Your own borders (1920×1080 PNGs) |
+| `/data/porpoise/borders/` | Your own side panels (1920×1080 PNGs) |
+| `/data/porpoise/mods/` | Riivolution mods, a folder for each |
+| `/data/porpoise/sounds/` | Your own achievement sounds (optional) |
 | `/data/porpoise/info.tsv` | Downloaded game details (`info-es.tsv` and so on for other languages) |
 | `/data/porpoise/recommended.ini` | Auto Boost's settings, as last downloaded |
 | `/data/porpoise/setups/` | Your four setups (Video and Graphics settings to use on any game) |
@@ -642,6 +728,7 @@ becomes the next player, up to four, and can join in the middle of a game.
 | `/data/porpoise/cheats/` | Your own cheat codes, one `<game ID>.ini` per game (optional) |
 | `/data/porpoise/retroachievements.ini` | Your RetroAchievements sign-in token (not your password) |
 | `/data/porpoise/achievements/` | Each game's achievement list as of your last play, and the badges |
+| `/data/porpoise/steamgriddb.ini` | Your SteamGridDB API key, if you added one |
 | `/data/porpoise/location.txt` | Where Porpoise's folder is, after you moved it to another drive |
 | `/data/porpoise/cache/` | The menus' lettering, made once at the first start |
 
@@ -655,6 +742,9 @@ becomes the next player, up to four, and can join in the middle of a game.
   and **Cross on a game** on a USB drive copies it to the console.
 - **Still seeing the old version after updating by hand?** Delete
   `/data/homebrew/PPSA99764/` completely before uploading the new folder.
+- **Still the old icon on the home screen?** The PS5 keeps pictures until it
+  restarts. The logo on Porpoise's page needs the jailbreak's ELF loader running
+  when you open Porpoise.
 - **"Porpoise can't reach /data", only a few folders in the folder browser, or
   games in `/data/games` not showing?** The console started Porpoise inside the
   app sandbox, and a jailbreak daemon has to free it. Make sure one is running
@@ -756,7 +846,11 @@ It stands on the work of many people. The full list, with licenses, is in
 - **[ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk)** by John Törnblom
   and contributors, and **BlackBearReloaded**'s native title pipeline.
 - **[GameTDB](https://www.gametdb.com)** and its contributors, for the box art
-  and game details.
+  and game details, and **[SteamGridDB](https://www.steamgriddb.com)** and the
+  **[LaunchBox Games Database](https://gamesdb.launchbox-app.com)** and their
+  communities for home screen art.
+- **[Art Swap](https://github.com/griches/ps5_artswap)** by Gary Riches, for how
+  a home screen tile gets a logo, found through **ensamvarg360**'s Spela.
 - **[Zacksly](https://zacksly.itch.io)** ([@_Zacksly](https://twitter.com/_Zacksly)),
   for *PS5 Button Icons and Controls* (CC BY 3.0): the DualSense drawings and the
   button icons, adapted for Porpoise.

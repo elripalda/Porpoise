@@ -28,6 +28,7 @@ std::string g_game_dir;
 std::FILE *g_game = nullptr, *g_move = nullptr, *g_camera = nullptr, *g_hub = nullptr;
 long g_trace_from = 0; /* where trace.txt was when the game started */
 std::FILE *g_perf = nullptr;
+int g_perf_unwritten = 0; /* seconds in its buffer, not yet on the disk */
 std::vector<PerfSecond> g_seconds;
 PerfContext g_ctx;
 std::string g_game_title;
@@ -519,7 +520,13 @@ void perf_second(const PerfSecond &s)
                      s.fps, s.game_hz, s.speed, s.worst_ms, s.stutters, s.cpu_ms, s.cpu_max_ms, s.gpu_ms, s.run_ms,
                      s.present_ms, s.pace_ms, s.misses, s.audio_wait_ms, s.fast ? 1 : 0, limit_of(s), s.gpu_wait_ms,
                      s.shader_ms, s.shaders, s.single_core ? 1 : 0);
-        std::fflush(g_perf);
+        /* 5.5: to the disk every ten seconds, not every one: this is the game's own thread, and a
+         * write that has to wait for the disk is a late frame. */
+        if (++g_perf_unwritten >= 10)
+        {
+            g_perf_unwritten = 0;
+            std::fflush(g_perf);
+        }
     }
 }
 

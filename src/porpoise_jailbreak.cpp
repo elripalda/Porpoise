@@ -27,6 +27,9 @@
  * cloned its own credential first (prepare(), called before any thread). So
  * each round publishes all three names; whichever daemon is up takes its own.
  *
+ * nexHEN (PS5 firmware up to 14.42) answers both ways: it looks for the file as the app opens, and
+ * its port 9028 takes etaHEN's packet.
+ *
  * Every step goes to trace.txt. Nothing here runs when /data is reachable.
  *
  * A player's trace (12.40, the Lapy daemon and LegacyJB) stops right after
@@ -166,6 +169,12 @@ bool request_file()
                 note("jailbreak: request taken after %d polls; uid now %d", polls, int(geteuid()));
                 break;
             }
+        /* nexHEN (the HEN most use on 14.00 to 14.42) acts on the file but leaves it there. */
+        if (!taken && data_visible())
+        {
+            taken = true;
+            note("jailbreak: /data opened after %d polls, the request still there", polls);
+        }
     }
     /* Leave nothing behind for the next round, whoever took what. */
     for (int i = 0; i < kRequestCount; ++i)

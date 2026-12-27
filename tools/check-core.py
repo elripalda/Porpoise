@@ -18,6 +18,15 @@ REQUIRED = {
     'retro_unserialize', 'retro_get_region', 'retro_get_memory_data',
     'retro_get_memory_size', 'retro_cheat_reset', 'retro_cheat_set',
 }
+# What Porpoise looks up by name in its own Dolphin core (5.5: Dolphin's version
+# script hides everything it doesn't list, and a missing hook fails quietly).
+PORPOISE_HOOKS = {
+    'porpoise_audio_pull', 'porpoise_audio_pull_config', 'porpoise_audio_pull_surround',
+    'porpoise_audio_queue', 'porpoise_jit_describe', 'porpoise_mix_wiimote_speaker',
+    'porpoise_perf_take', 'porpoise_perf_take2', 'porpoise_ra_list', 'porpoise_ra_pending',
+    'porpoise_ra_setup', 'porpoise_set_device_chain', 'porpoise_take_wiimote_event',
+    'porpoise_wiimote_speaker_rate',
+}
 ALLOWED_IMPORTS = {'libkernel_web.sprx', 'libSceLibcInternal.sprx',
                    'libScePosixForWebKit.sprx'}
 
@@ -57,7 +66,8 @@ def inspect(path):
             undefined.add(fields[7])
         elif fields[3:6] == ['FUNC', 'GLOBAL', 'DEFAULT']:
             exported.add(fields[7])
-    missing = REQUIRED - exported
+    required = REQUIRED | PORPOISE_HOOKS if 'dolphin' in Path(path).name else REQUIRED
+    missing = required - exported
     if missing:
         raise ValueError(f'missing dynamic libretro exports: {sorted(missing)}')
     phoff = struct.unpack_from('<Q', data, 32)[0]

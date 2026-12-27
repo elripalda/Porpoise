@@ -334,10 +334,11 @@ enum ChipId
     kChipSettings,
     kChipSave,
     kChipFavourite,
+    kChipAchievements,
 };
 } // namespace
 
-std::vector<std::pair<int, std::string>> App::rev_chips(const Game &game) const
+std::vector<std::pair<int, std::string>> App::rev_chips(const Game &game)
 {
     std::vector<std::pair<int, std::string>> chips;
     chips.push_back({kChipStates, details_states_ > 0 ? trf("Save States ({n})", {{"n", std::to_string(details_states_)}})
@@ -345,6 +346,8 @@ std::vector<std::pair<int, std::string>> App::rev_chips(const Game &game) const
     if (game.platform == "Wii")
         chips.push_back({kChipSettings, tr("Game Settings")});
     chips.push_back({kChipSave, tr("Save Data")});
+    if (details_achievements(game).valid() || can_have_achievements(game))
+        chips.push_back({kChipAchievements, tr("Achievements")});
     chips.push_back({kChipFavourite, game.favourite ? tr("Favorite") : tr("Add to Favorites")});
     for (auto &c : chips)
         c.second = title_case(c.second);
@@ -543,6 +546,10 @@ App::Action App::update_rev_details(bool left, bool right, bool up, bool down, d
                     mc_focus_code_ = game.id;
                 }
                 set_tab(int(Tab::MemoryCards), +1);
+                break;
+            case kChipAchievements:
+                open_achievements(game);
+                sfx(Sound::MenuScroll);
                 break;
             case kChipFavourite:
                 lib_->toggle_favourite(game);

@@ -211,7 +211,12 @@ void App::draw_control(int control, float right, float cy, bool on, float size)
     const Icon ic = control_icon(control);
     if (g.has_icons() && ic != Icon::Count)
     {
-        g.icon(ic, right - size * 0.5f, cy, size, on ? kWhite : rgba(0xDCE6FF));
+        /* The D-pad and the Options button fill more of their cell than a face button does (0.73 and
+         * 0.80 of its height against 0.60): as tall as one, rows of them don't touch. */
+        const float even = ic == Icon::Options                                 ? 0.78f
+                           : ic >= Icon::DPad && ic <= Icon::DPadRight ? 0.84f
+                                                                               : 1.0f;
+        g.icon(ic, right - size * 0.5f, cy, size * even, on ? kWhite : rgba(0xDCE6FF));
         return;
     }
     if (is_face(control))
@@ -268,7 +273,6 @@ void App::close_mapping()
         map_from_ws_ = false;
         map_kind_ = 0;
         ws_step_ = kWsController;
-        ws_row_ = 6; /* the page's buttons (kCrActions) */
         open_screen(Screen::WiiSetup);
         wii_setup_apply_pad();
         return;
@@ -1374,6 +1378,11 @@ void App::ws_store(const char *key, int value, bool everywhere)
     }
 }
 
+namespace
+{
+constexpr int kFirstFocus = 1; /* (kHfRemote: what you're holding) */
+}
+
 void App::open_wii_setup(Game *g, bool launch, const std::string &state)
 {
     ws_game_ = g;
@@ -1399,9 +1408,10 @@ void App::open_wii_setup(Game *g, bool launch, const std::string &state)
     ws_player_ = 0;
     ws_pill_x_ = -1;
     ws_open_ = -1;
-    ws_focus_ = 1; /* the main controller */
+    ws_focus_ = kFirstFocus;
+    ws_col_ = -1;
+    ws_sw_ = ws_real_page_ = false;
     ws_sub_ = ws_front_ = 0;
-    ws_main_at_ = -1;
     ws_scroll_ = ws_scroll_to_ = 0;
     ws_dirty_ = false;
     ws_pointing_ = false;
@@ -1442,9 +1452,10 @@ void App::open_wii_setup_in_game(bool recalibrate_only)
     ws_player_ = 0;
     ws_pill_x_ = -1;
     ws_open_ = -1;
-    ws_focus_ = 1;
+    ws_focus_ = kFirstFocus;
+    ws_col_ = -1;
+    ws_sw_ = ws_real_page_ = false;
     ws_sub_ = ws_front_ = 0;
-    ws_main_at_ = -1;
     ws_scroll_ = ws_scroll_to_ = 0;
     ws_dirty_ = false;
     ws_ptr_a_ = 0;
@@ -1503,10 +1514,6 @@ constexpr float kStill = 0.45f;   /* rad/s: still enough */
 enum
 {
     kCrTemplate,
-    kCrRemote,
-    kCrNunchuk,
-    kCrOther,
-    kCrSetup,
     kCrAsk,
     kCrActions,
     kCrColor, /* the Move's ball color, and the room's other lights (the right side) */
@@ -1537,20 +1544,7 @@ constexpr float kTargets[8][2] = {{1250, 430}, {1650, 280}, {1010, 760}, {1580, 
                                   {1190, 250}, {1760, 560}, {900, 420},  {1400, 860}};
 constexpr float kTargetR = 64;
 
-/* What a Wii controller says about the rows: the Nunchuk (0 off, 1 the same
- * DualSense or the DualSense, 2 a second DualSense; -1 another controller) and
- * the other Wii controllers (0 none, 1 Classic, 2 sideways, 3 GameCube). */
-int nunchuk_of(int c)
-{
-    return c == WiiRemote ? 0 : c == WiiRemoteNunchuk ? 1 : c == WiiTwoControllers ? 2 : -1;
-}
-/* With the Move: none, the DualSense or the Navigation controller (2). */
-int second_of(int c, bool move, bool nav)
-{
-    if (!move)
-        return nunchuk_of(c);
-    return c == WiiRemote ? 0 : c == WiiRemoteNunchuk ? (nav ? 2 : 1) : -1;
-}
+/* The Wii controllers that aren't the Remote: 1 Classic, 2 sideways, 3 GameCube; else 0. */
 int other_of(int c)
 {
     return c == WiiClassic ? 1 : c == WiiSideways ? 2 : c == WiiGameCube ? 3 : 0;
@@ -1597,6 +1591,14 @@ void App::ws_pointer_step(bool dpad)
         ws_pointing_ = false;
         return;
     }
+    if (ws_step_ == kWsController && !(ws_move_ && !ws_phone_ && !ws_real_))
+    {
+        /* 5.5: the hub's own page is the D-pad's, unless the Move is what's in your hand (it
+         * has no D-pad). The DualSense's pointer came back whenever the controller turned a few
+         * degrees, and Cross then went to whatever it was over, or to nothing: "I can't select it". */
+        ws_pointing_ = false;
+        return;
+    }
     const float px = 960 + std::clamp(m.aim_x, -1.05f, 1.05f) * 960;
     const float py = 540 + std::clamp(m.aim_y, -1.05f, 1.05f) * 540;
     ws_px_ = px;
@@ -1636,7 +1638,6 @@ void App::ws_pointer_step(bool dpad)
  * changes nothing. */
 bool App::ws_choose(int row, int choice)
 {
-    const int c = ws_controller_;
     switch (row)
     {
     case kCrTemplate:
@@ -1651,81 +1652,6 @@ bool App::ws_choose(int row, int choice)
         ws_controller_ = std::clamp(settings_->wii_controller, 0, int(WiiControllerCount) - 1);
         ws_move_ = settings_->wii_move;
         ws_nav_ = settings_->wii_nav;
-        break;
-    }
-    case kCrRemote:
-        /* The main controller: DualSense, PlayStation Move, or real Wii Remotes
-         * through a DolphinBar (5.0.1: the tile said "coming soon" though 5.0
-         * has them); the DualShock 4 is coming soon. */
-        if (choice == 2)
-        {
-            ws_set_real_remotes(true);
-            return true;
-        }
-        if (choice == 3)
-        {
-            /* 5.1: the phone as the Remote: Phone as Wii Remote on, and the
-             * hub's three tiles become the phone's (connect, calibrate, feel) */
-            if (ws_phone_ && !other_of(c))
-                return false;
-            ws_phone_ = true;
-            if (!settings_->phone_pointer)
-            {
-                settings_->phone_pointer = draft_.phone_pointer = true;
-                settings_->save(settings_path_);
-            }
-            porpoise::phonepad::set_enabled(true);
-            if (!porpoise::phonepad::player_connected(0) && !ws_in_game_)
-                open_phone_connect();
-            ws_move_ = false;
-            if (other_of(c))
-                ws_controller_ = WiiRemoteNunchuk;
-            break;
-        }
-        if (choice < 0 || choice > 1)
-            return false;
-        if ((choice == 1) == ws_move_ && !other_of(c) && !ws_phone_)
-            return false;
-        ws_phone_ = false;
-        ws_move_ = choice == 1;
-        if (other_of(c) || (ws_move_ && c == WiiTwoControllers))
-            ws_controller_ = WiiRemoteNunchuk;
-        break;
-    case kCrNunchuk:
-        /* The second controller: none, the (same or a second) DualSense; with a
-         * Move, the DualSense or the Navigation controller (through REXCRAFT88's
-         * Move Management). */
-        if (choice < 0 || choice > 2)
-            return false;
-        if (choice == second_of(c, ws_move_, ws_nav_))
-            return false;
-        if (ws_move_)
-        {
-            ws_controller_ = choice == 0 ? WiiRemote : WiiRemoteNunchuk;
-            ws_nav_ = choice == 2;
-            if (ws_nav_)
-            {
-                ws_note_ = tr("The Navigation controller connects through Move Management by REXCRAFT88, "
-                              "which has to be running. Its stick is the Nunchuk's, L1 and L2 are C and Z.");
-                ws_note_time_ = time_;
-            }
-        }
-        else
-            ws_controller_ = choice == 0 ? WiiRemote : choice == 1 ? WiiRemoteNunchuk : WiiTwoControllers;
-        break;
-    case kCrOther:
-        if (choice < 0 || choice > 3 || choice == other_of(c))
-            return false;
-        ws_controller_ = choice == 1 ? WiiClassic : choice == 2 ? WiiSideways : choice == 3 ? WiiGameCube
-                                                                                           : WiiRemoteNunchuk;
-        break;
-    case kCrSetup:
-    {
-        const bool advanced = choice == 1;
-        if (choice < 0 || choice > 1 || advanced == settings_->wii_setup_advanced)
-            return false;
-        settings_->wii_setup_advanced = advanced;
-        settings_->save(settings_path_);
         break;
     }
     case kCrColor:
@@ -1810,11 +1736,11 @@ App::Action App::update_wii_setup(bool up, bool down, bool left, bool right)
         ws_ig_marks_ |= 1;
         porpoise::debuglog::app("hub: over the game, first update");
     }
-    if (ws_real_)
+    if (ws_real_ && ws_real_page_)
     {
-        /* Real Wii Remotes: a page to read; back with Circle or Cross, or
-         * Triangle for the DualSense's own setup (for when it plays the Wii
-         * Remote again). */
+        /* Real Wii Remotes: a page to read; back to the hub with Circle or Cross, or
+         * Triangle for the DualSense instead. (5.5: it took the hub's place, so
+         * with real Remotes on nothing else in it could be reached.) */
         if (pressed(BtnSquare))
         {
             /* 5.1: a report with every USB device the PS5 shows Porpoise, for
@@ -1833,12 +1759,13 @@ App::Action App::update_wii_setup(bool up, bool down, bool left, bool right)
             /* Back to the DualSense as the Wii Remote (5.0.1: it only showed
              * its setup, and the game still waited for real Remotes). */
             sfx(Sound::DetailsFlip);
+            ws_real_page_ = false;
             ws_set_real_remotes(false);
         }
         else if (pressed(BtnCircle | BtnCross))
         {
             sfx(Sound::DetailsFlip);
-            close_wii_setup();
+            ws_real_page_ = false;
         }
         return Action::None;
     }
@@ -2178,7 +2105,7 @@ App::Action App::update_wii_setup(bool up, bool down, bool left, bool right)
             sfx(Sound::MenuScroll);
             break;
         }
-        if (cross && ws_pointing_)
+        if (cross && ws_pointing_ && ((hover && hover->choice >= 0) || (pointing && ws_px_ > 700)))
         {
             if (hover && hover->choice >= 0)
             {
@@ -2234,8 +2161,8 @@ App::Action App::update_wii_setup(bool up, bool down, bool left, bool right)
             sfx(Sound::MovingTab);
         }
         int row = ws_row_;
-        if (cross && ws_pointing_)
-            row = hover && hover->choice >= 0 ? hover->row : -1;
+        if (cross && ws_pointing_ && hover && hover->choice >= 0)
+            row = hover->row;
         if (cross && row == 2)
         {
             /* Everything as set now, under the name. */
@@ -2265,7 +2192,7 @@ App::Action App::update_wii_setup(bool up, bool down, bool left, bool right)
 
 void App::draw_wii_setup(double time)
 {
-    if (ws_real_)
+    if (ws_real_ && ws_real_page_)
     {
         draw_real_remote_setup(time);
         return;
@@ -2375,64 +2302,7 @@ void App::draw_wii_setup(double time)
             x += w[i] + 14;
         }
     };
-    /* A controller to choose: a tile with its picture and its name (and "Coming
-     * soon" on the ones that aren't here yet). icon: controllers.png's (0
-     * DualSense, 1 DualShock 4, 2 Move, 3 Wii Remote, 4 Classic, 5 GameCube),
-     * 13 the Remote turned on its side, -1 none (Off). */
     ctl_art(-1, 0, 0, 0, kClear); /* (loads the pictures) */
-    auto tiles = [&](int row, const std::vector<std::string> &labels, const std::vector<std::string> &tags,
-                     const std::vector<int> &icons, int chosen, const std::vector<bool> &enabled, float x, float top,
-                     float max_w, float th, bool focused) {
-        const int n = int(labels.size());
-        const float gap = 14, tw = (max_w - gap * float(n - 1)) / float(n);
-        for (int i = 0; i < n; ++i)
-        {
-            const float tx = x + float(i) * (tw + gap);
-            const int hit = int(ws_hits_.size());
-            ws_hits_.push_back({tx, top, tw, th, row, enabled[std::size_t(i)] ? i : -1});
-            const bool on = i == chosen, ok = enabled[std::size_t(i)];
-            const bool hovered = ws_pointing_ && ws_hover_ == hit && ok;
-            const float a = ok ? 1.0f : 0.42f;
-            const Color fill = on ? rgba(0x1D45B8, 0.92f) : hovered ? rgba(0x14307E, 0.9f) : rgba(0x0B1747, 0.70f);
-            const Color rim = on && focused ? kIcy : hovered ? kCyan : on ? rgba(0x6F8FF0) : rgba(0x3D4F9E, 0.8f);
-            g.panel(tx, top, tw, th, with_alpha(fill, a), 0.8f, 22, with_alpha(rim, a), on && focused ? 2.8f : 1.4f,
-                    on && focused ? 8.0f : 0.0f, 0.12f);
-            const Color ink = with_alpha(on || hovered ? kWhite : kSoft, a);
-            const float icon_cy = top + th * 0.40f, icon = std::min(th * 0.66f, tw * 0.6f);
-            const int which = icons[std::size_t(i)];
-            if (which >= 0 && gl_ctl_)
-            {
-                if (which == 13)
-                {
-                    /* The Remote held sideways: its picture turned a quarter. */
-                    const float hs = icon * 0.5f;
-                    /* (its top to the left: the D-pad under your left thumb) */
-                    const Corner q[4] = {{tx + tw * 0.5f - hs, icon_cy + hs, 1}, {tx + tw * 0.5f - hs, icon_cy - hs, 1},
-                                         {tx + tw * 0.5f + hs, icon_cy - hs, 1}, {tx + tw * 0.5f + hs, icon_cy + hs, 1}};
-                    const float uv[4] = {3.0f / 10.0f, 0.0f, 4.0f / 10.0f, 1.0f};
-                    g.quad3d(gl_ctl_, q, icon, icon, g.toned() ? g.tone(ink) : ink, 0.01f, false, false, uv);
-                }
-                else
-                {
-                    ctl_art(which, tx + tw * 0.5f, icon_cy, icon, ink);
-                    if (which == 2)
-                        draw_move_ball(tx + tw * 0.5f, icon_cy, icon, a); /* the Move: its ball in its color */
-                }
-            }
-            else
-                g.panel(tx + tw * 0.5f - 18, icon_cy - 2, 36, 4, ink, 1, 2); /* Off: a dash */
-            const float ly = top + th * 0.83f;
-            const std::string label = fit(g, Font::SemiBold, ts(20), labels[std::size_t(i)], tw - 16);
-            if (tags[std::size_t(i)].empty())
-                g.text_mid(Font::SemiBold, ts(20), tx + tw * 0.5f, ly, ink, Align::Center, label);
-            else
-            {
-                g.text_mid(Font::SemiBold, ts(19), tx + tw * 0.5f, ly - 9, ink, Align::Center, label);
-                g.text_mid(Font::Bold, ts(14), tx + tw * 0.5f, ly + 14, rgba(0xFFC85C, 0.95f), Align::Center,
-                           fit(g, Font::Bold, ts(14), tags[std::size_t(i)], tw - 16));
-            }
-        }
-    };
     auto prompts_for = [&](std::vector<std::pair<Glyph, std::string>> p) { draw_prompts(p, {}, ""); };
 
     WiiConfig cfg = t.wii_config(false);
@@ -2550,7 +2420,6 @@ void App::draw_wii_setup(double time)
             const int hit = int(ws_hits_.size());
             ws_hits_.push_back({x, cy - 40, w, 80, 0, 0});
             const bool hovered = ws_pointing_ && ws_hover_ == hit;
-            g.blob(960, cy, w + 120, 200, rgba(0x5CD3FF, 0.22f * pulse));
             g.panel(x, cy - 40, w, 80, hovered ? rgba(0x2A5BE0) : rgba(0x1D45B8, 0.95f), 0.85f, 40, kIcy, 3.0f, 8.0f,
                     0.15f);
             g.text_mid(Font::Bold, ts(32), 960, cy, kWhite, Align::Center, ready);
@@ -2649,7 +2518,7 @@ void App::draw_wii_setup(double time)
                 y += 124;
                 break;
             case kTrSwing:
-                heading(row, tr("Swing strength"), std::to_string(t.wii_swing) + "%", y);
+                heading(row, tr("Swing Strength"), std::to_string(t.wii_swing) + "%", y);
                 slider(row, y + 48, float(t.wii_swing - 20) / 130.0f);
                 y += 124;
                 break;
@@ -2811,7 +2680,6 @@ enum HubKind
     kHkSlider,  /* a value along a bar */
     kHkSwatch,  /* the ball's colors */
     kHkButtons, /* things to do */
-    kHkTiles,   /* controllers with their pictures */
     kHkText,    /* words only (not focusable) */
 };
 enum HubSec
@@ -2821,8 +2689,6 @@ enum HubSec
     kHsPointer,
     kHsBall,
     kHsMotion,
-    kHsOther,
-    kHsSensor,
     kHsSaved,
 };
 enum HubRowId
@@ -2847,8 +2713,6 @@ enum HubRowId
     kHrFlick,
     kHrMPlus,
     kHrMotionAct,
-    kHrOther,
-    kHrSensor,
     kHrScope,
     kHrAsk,
     kHrTemplate,
@@ -2858,11 +2722,10 @@ enum HubFocus
 {
     kHfRemote = 1,
     kHfNunchuk = 2,
-    kHfTiles = 3,
-    kHfAll = 4,
-    kHfPlayer = 5, /* the player switcher (pointer only: L1 / R1 on a controller) */
+    kHfPlayer = 5, /* the four players */
     kHfPHold = 6,  /* players 2 to 4: what they hold */
     kHfPAs = 7,    /* and what their DualSense plays as */
+    kHfActs = 20,  /* + which: what there is to do, beside the picture */
     kHfHead = 100, /* + the section */
 };
 /* What a button in a row does. */
@@ -2884,11 +2747,9 @@ enum HubScene
     kHcPointer,
     kHcBall,
     kHcMotion,
-    kHcOther,
-    kHcSensor,
     kHcCal,
 };
-constexpr float kHubTop = 312, kHubBottom = 972; /* under the controllers, over the prompts */
+constexpr float kHubBottom = 972; /* over the prompts */
 constexpr float kHubLeftX = 90, kHubLeftW = 880;   /* the picture */
 constexpr float kHubColX = 1000, kHubColW = 830;   /* the sections */
 constexpr float kHubHeadH = 54, kHubGap = 6, kHubRowH = 58;
@@ -3056,7 +2917,6 @@ App::DiaBox App::draw_diagram(int kind, const std::vector<DiaLabel> &labels, flo
             const auto p = turned(orb->x - d.vb[0], orb->y - d.vb[1]);
             const float bx = ax + p.first * k, by = ay + p.second * k, r = std::min(orb->rx, orb->ry) * k * 0.86f;
             in_true_color([&] {
-                g.blob(bx, by, r * 5, r * 5, rgba(ball_hex(), 0.42f * alpha));
                 g.panel(bx - r, by - r, 2 * r, 2 * r, rgba(ball_hex(), 0.95f * alpha), 0.8f, r,
                         rgba(0xFFFFFF, 0.55f * alpha), 1.5f, 0, 0.3f);
             });
@@ -3091,7 +2951,13 @@ App::DiaBox App::draw_diagram(int kind, const std::vector<DiaLabel> &labels, flo
         if (across)
             spread(pos, tagw + 10, x + 4, x + w - 4);
         else
-            spread(pos, pitch, y + 2, y + h - 2);
+            {
+            /* Over the labels below the picture, when there's room for all of them there (a short card). */
+            float hi = y + h - 2;
+            if (has[3] && float(v.size()) * pitch <= h - rowh - 14)
+                hi -= rowh + 14;
+            spread(pos, pitch, y + 2, hi);
+        }
         for (std::size_t i = 0; i < v.size(); ++i)
         {
             if (across)
@@ -3431,9 +3297,9 @@ std::vector<App::HubSection> App::ctl_sections()
     {
         HubSection s;
         s.id = kHsHold;
-        s.name = tr("How you hold it");
+        s.name = tr("How You Hold It");
         const int grip = std::clamp(t.wii_grip, 0, 3);
-        const std::string grips[4] = {tr("Auto"), tr("Both hands"), tr("Upright, to the TV"), tr("Upright, facing you")};
+        const std::string grips[4] = {tr("Auto"), tr("Both Hands"), tr("Upright, to the TV"), tr("Upright, facing you")};
         if (other == 3)
         {
             s.rows.push_back(text(kHrHoldNote, tr("The DualSense plays as a GameCube controller: its buttons, no pointer "
@@ -3454,7 +3320,7 @@ std::vector<App::HubSection> App::ctl_sections()
             if (move)
             {
                 const int hand = std::clamp(t.wii_nunchuk_hand, 0, 1);
-                s.rows.push_back(seg(kHrHand, tr("Nunchuk hand"), {tr("Left hand"), tr("Right hand")}, hand));
+                s.rows.push_back(seg(kHrHand, tr("Nunchuk Hand"), {tr("Left Hand"), tr("Right Hand")}, hand));
                 s.rows.push_back(text(kHrHoldNote,
                                       hand == 0 ? tr("The Move in your right hand, its light toward the TV; the "
                                                      "DualSense in your left, like a Nunchuk. Hold Square a moment "
@@ -3488,7 +3354,7 @@ std::vector<App::HubSection> App::ctl_sections()
         {
             const int set = std::clamp(t.wii_buttons_use, 0, 2);
             const std::string sets[3] = {tr("Porpoise's"), tr("Mine 1"), tr("Mine 2")};
-            s.rows.push_back(seg(kHrSet, tr("Button set"), {sets[0], sets[1], sets[2]}, set));
+            s.rows.push_back(seg(kHrSet, tr("Button Set"), {sets[0], sets[1], sets[2]}, set));
             s.rows.push_back(text(kHrSetNote, set == 0 ? tr("Porpoise's set stays as it is, so there's always one that "
                                                             "works. Pick Mine 1 or Mine 2 to make your own.")
                                                        : tr("Your own set: Change buttons to pick what each one does.")));
@@ -3497,7 +3363,7 @@ std::vector<App::HubSection> App::ctl_sections()
         else
             s.summary = tr("The GameCube's");
         if (!ws_in_game_)
-            s.rows.push_back(buttons(kHrSetAct, {tr("Change buttons")}, {kHaChange}));
+            s.rows.push_back(buttons(kHrSetAct, {tr("Change Buttons")}, {kHaChange}));
         out.push_back(std::move(s));
     }
     /* Pointer. */
@@ -3506,7 +3372,7 @@ std::vector<App::HubSection> App::ctl_sections()
         HubSection s;
         s.id = kHsPointer;
         s.name = tr("Pointer");
-        const std::string aims[3] = {tr("Gyro"), tr("Touch pad"), tr("Right stick")};
+        const std::string aims[3] = {tr("Gyro"), tr("Touch Pad"), tr("Right Stick")};
         const int aim = std::clamp(t.wii_pointer, 0, 2);
         if (move)
         {
@@ -3518,12 +3384,12 @@ std::vector<App::HubSection> App::ctl_sections()
                                                                  "ball.")));
         }
         else
-            s.rows.push_back(seg(kHrAim, tr("Aim with"), {aims[0], aims[1], aims[2]}, aim));
+            s.rows.push_back(seg(kHrAim, tr("Aim With"), {aims[0], aims[1], aims[2]}, aim));
         s.rows.push_back(slider(kHrSpeed, tr("Speed"), float(t.wii_reach - 60) / 100.0f,
                                 std::to_string(t.wii_reach) + "%"));
         const int steady = feel_of(t.wii_smooth);
         s.rows.push_back(seg(kHrSteady, tr("Steadiness"), {tr("Steady"), tr("Balanced"), tr("Snappy")}, steady));
-        s.rows.push_back(buttons(kHrPtrAct, {tr("Calibrate"), tr("Test & tune")}, {kHaCalibrate, kHaTune}));
+        s.rows.push_back(buttons(kHrPtrAct, {tr("Calibrate"), tr("Test & Tune")}, {kHaCalibrate, kHaTune}));
         s.summary = (move ? tr("The Move") : aims[aim]) + " \xC2\xB7 " + std::to_string(t.wii_reach) + "% \xC2\xB7 " +
                     tr(kSteadyNames[steady]);
         out.push_back(std::move(s));
@@ -3533,7 +3399,7 @@ std::vector<App::HubSection> App::ctl_sections()
     {
         HubSection s;
         s.id = kHsBall;
-        s.name = tr("Ball color");
+        s.name = tr("Ball Color");
         HubRow r = row(kHrBall, kHkSwatch, tr("Color"));
         for (int i = 0; i < porpoise::move::kBallColors; ++i)
             r.opts.push_back(tr(porpoise::move::ball_name(i)));
@@ -3542,7 +3408,7 @@ std::vector<App::HubSection> App::ctl_sections()
         s.rows.push_back(r);
         const porpoise::move::Status ms = porpoise::move::status();
         const bool eye = ms.camera_state == 4;
-        std::vector<std::string> acts = {ms.learning ? tr("Noting the lights\xE2\x80\xA6") : tr("Ignore other lights")};
+        std::vector<std::string> acts = {ms.learning ? tr("Noting the lights\xE2\x80\xA6") : tr("Ignore Other Lights")};
         std::vector<int> codes = {kHaIgnore};
         std::vector<bool> ok = {eye};
         if (ms.ignored > 0)
@@ -3565,55 +3431,29 @@ std::vector<App::HubSection> App::ctl_sections()
     {
         HubSection s;
         s.id = kHsMotion;
-        s.name = tr("Motion and feel");
+        s.name = tr("Motion and Feel");
         if (move)
-            s.rows.push_back(slider(kHrSwing, tr("Swing strength"), float(t.wii_swing - 20) / 130.0f,
+            s.rows.push_back(slider(kHrSwing, tr("Swing Strength"), float(t.wii_swing - 20) / 130.0f,
                                     std::to_string(t.wii_swing) + "%"));
-        s.rows.push_back(seg(kHrFlick, tr("Flick to shake"), {tr("On"), tr("Off")}, t.wii_shake ? 0 : 1));
+        s.rows.push_back(seg(kHrFlick, tr("Flick to Shake"), {tr("On"), tr("Off")}, t.wii_shake ? 0 : 1));
         const int mp = std::clamp(t.wii_motion_plus, 0, 2);
         const std::string mps[3] = {tr("Auto"), tr("On"), tr("Off")};
         s.rows.push_back(seg(kHrMPlus, tr("Wii MotionPlus"), {mps[0], mps[1], mps[2]}, mp));
         if (pointing)
-            s.rows.push_back(buttons(kHrMotionAct, {tr("Test & tune")}, {kHaTune}));
+            s.rows.push_back(buttons(kHrMotionAct, {tr("Test & Tune")}, {kHaTune}));
         s.summary = (move ? tr("Swing") + " " + std::to_string(t.wii_swing) + "% \xC2\xB7 " : std::string()) +
                     tr("Flick") + " " + (t.wii_shake ? tr("on") : tr("off")) + " \xC2\xB7 MotionPlus " + mps[mp];
-        out.push_back(std::move(s));
-    }
-    /* Other Wii controllers. */
-    {
-        HubSection s;
-        s.id = kHsOther;
-        s.name = tr("Other Wii controllers");
-        HubRow r = row(kHrOther, kHkTiles, "");
-        r.opts = {tr("None"), tr("Classic Controller"), tr("Remote Sideways"), tr("GameCube Controller")};
-        r.icons = {-1, 4, 13, 5};
-        r.ok.assign(4, true);
-        r.cur = other;
-        s.rows.push_back(r);
-        s.rows.push_back(text(kHrHoldNote, tr("Played on the DualSense, for the games that want them.")));
-        s.summary = other ? r.opts[std::size_t(other)] : tr("None");
-        out.push_back(std::move(s));
-    }
-    /* Sensor bar: here, locked, so it's clear where it will be. */
-    {
-        HubSection s;
-        s.id = kHsSensor;
-        s.name = tr("Sensor bar");
-        s.locked = true;
-        s.summary = tr("Used by real Wii Remotes");
-        s.rows.push_back(text(kHrSensor, tr("For real Wii Remotes. The PlayStation controllers don't need one: the gyro "
-                                            "or the camera does its job.")));
         out.push_back(std::move(s));
     }
     /* Saved setups. */
     {
         HubSection s;
         s.id = kHsSaved;
-        s.name = tr("Saved setups");
+        s.name = tr("Saved Setups");
         if (ws_game_)
-            s.rows.push_back(seg(kHrScope, tr("Save for"), {tr("Just this game"), tr("Every Wii game")}, ws_scope_));
+            s.rows.push_back(seg(kHrScope, tr("Save For"), {tr("Just This Game"), tr("Every Wii Game")}, ws_scope_));
         if (ws_game_ && !ws_in_game_)
-            s.rows.push_back(seg(kHrAsk, tr("Before this game"), {tr("Show the hub"), tr("Go straight in")},
+            s.rows.push_back(seg(kHrAsk, tr("Before This Game"), {tr("Show the Hub"), tr("Go Straight In")},
                                  ws_ask_ ? 0 : 1));
         bool any = false;
         for (const auto &p : settings_->wii_presets)
@@ -3631,8 +3471,8 @@ std::vector<App::HubSection> App::ctl_sections()
             r.cur = settings_->wii_preset - 1;
             s.rows.push_back(r);
         }
-        s.rows.push_back(buttons(kHrSaveAct, {tr("Save as template")}, {kHaSaveTemplate}));
-        s.summary = !ws_game_ ? tr("Every Wii game") : ws_scope_ == 0 ? tr("Just this game") : tr("Every Wii game");
+        s.rows.push_back(buttons(kHrSaveAct, {tr("Save as Template")}, {kHaSaveTemplate}));
+        s.summary = !ws_game_ ? tr("Every Wii Game") : ws_scope_ == 0 ? tr("Just This Game") : tr("Every Wii Game");
         if (settings_->wii_preset > 0 && settings_->wii_preset <= Settings::kWiiPresets &&
             settings_->wii_presets[settings_->wii_preset - 1].used)
             s.summary += " \xC2\xB7 " +
@@ -3747,11 +3587,6 @@ bool App::ctl_change(int row, int dir, int choice)
         if (now != was)
             ws_choose(kCrColor, now);
         return now != was;
-    case kHrOther:
-        was = other_of(ws_controller_), now = pick(was, 4);
-        if (now != was && ws_choose(kCrOther, now))
-            ctl_keep();
-        return now != was;
     default: return false;
     }
     if (now == was)
@@ -3843,8 +3678,6 @@ App::Action App::update_ctl_hub(bool up, bool down, bool left, bool right)
     const WsHit *hover = ws_hover_ >= 0 && ws_hover_ < int(ws_hits_.size()) ? &ws_hits_[std::size_t(ws_hover_)] : nullptr;
     const bool cross = pressed(BtnCross);
     const std::vector<HubSection> secs = ctl_sections();
-    const int c = ws_controller_;
-    const bool pointing = points(c);
 
     /* Play now (a game waiting), and back. */
     if (ws_launch_ && pressed(BtnTriangle))
@@ -3867,8 +3700,8 @@ App::Action App::update_ctl_hub(bool up, bool down, bool left, bool right)
         sfx(Sound::DetailsFlip);
         if (ws_view_ == 1)
         {
-            ws_view_ = 0;
-            ws_focus_ = kHfAll;
+            ws_view_ = 0; /* back on what opened it */
+            ws_focus_ = kHfActs + ws_front_;
             return Action::None;
         }
         const bool changed = ws_dirty_;
@@ -3876,23 +3709,29 @@ App::Action App::update_ctl_hub(bool up, bool down, bool left, bool right)
         return changed && !ws_in_game_ ? Action::SettingsChanged : Action::None;
     }
 
-    /* L1 / R1, or the switcher: another player's controller (4.5 Beta 4).
-     * A tap switches, on its release: holding R1 (L1 in the left hand) is
-     * still the hub's centring, so a hold never switches. */
+    /* L1 / R1, or the switcher: another player's controller (4.5 Beta 4). While the hub shows
+     * settings (where holding R1 centers the pointer), a tap switches on its release; on the front
+     * page the press does (5.5: a press a little long did nothing at all). */
     {
         int to = ws_player_;
         const std::uint32_t released = prev_ & ~held_;
         for (const std::uint32_t b : {std::uint32_t(BtnL1), std::uint32_t(BtnR1)})
         {
+            const int step = b == BtnR1 ? 1 : -1;
             if (pressed(b))
             {
                 ws_shoulder_ = b;
                 ws_shoulder_at_ = time_;
+                if (ws_view_ == 0)
+                {
+                    ws_shoulder_ = 0;
+                    to = ws_player_ + step;
+                }
             }
             if ((released & b) && ws_shoulder_ == b)
             {
                 if (time_ - ws_shoulder_at_ < 0.28)
-                    to = ws_player_ + (b == BtnR1 ? 1 : -1);
+                    to = ws_player_ + step;
                 ws_shoulder_ = 0;
             }
         }
@@ -3913,10 +3752,18 @@ App::Action App::update_ctl_hub(bool up, bool down, bool left, bool right)
     if (ws_player_ > 0)
         return update_hub_player(up, down, left, right, cross, hover);
 
-    /* What the D-pad moves through, top to bottom. */
-    std::vector<int> order = {kHfRemote, kHfNunchuk};
+    /* What the D-pad moves through, top to bottom. The front page: the players, what you're
+     * holding, what it plays as, then what there is to do; or every setting, folded in sections. */
+    const std::vector<HubDo> todo = hub_todo();
+    std::vector<int> order;
     if (ws_view_ == 0)
-        order.insert(order.end(), {kHfTiles, kHfAll});
+    {
+        order = {kHfPlayer, kHfRemote};
+        if (!hub_as().empty())
+            order.push_back(kHfNunchuk);
+        for (int i = 0; i < int(todo.size()); ++i)
+            order.push_back(kHfActs + i);
+    }
     else
         for (const HubSection &s : secs)
         {
@@ -3936,6 +3783,8 @@ App::Action App::update_ctl_hub(bool up, bool down, bool left, bool right)
     auto enter = [&](int id) {
         ws_focus_ = id;
         ws_sub_ = 0;
+        ws_col_ = -1; /* (on the tile in use) */
+        ws_sw_ = id == kHfPlayer;
         if (const HubRow *r = find_row(id))
             if (r->kind == kHkSwatch)
                 ws_sub_ = std::max(0, r->cur);
@@ -3943,18 +3792,20 @@ App::Action App::update_ctl_hub(bool up, bool down, bool left, bool right)
     if (std::find(order.begin(), order.end(), ws_focus_) == order.end())
     {
         /* (what it was on went away: the open section's head, else the top) */
-        const int head = ws_view_ == 1 && ws_open_ >= 0 ? kHfHead + ws_open_ : kHfRemote;
-        enter(std::find(order.begin(), order.end(), head) != order.end() ? head : kHfRemote);
+        const int first = ws_view_ == 0 ? int(kHfRemote) : order.front();
+        const int head = ws_view_ == 1 && ws_open_ >= 0 ? kHfHead + ws_open_ : first;
+        enter(std::find(order.begin(), order.end(), head) != order.end() ? head : first);
     }
-    /* The pointer on something: that's what the D-pad would be on. */
-    if (ws_pointing_ && hover && hover->row != 0 && hover->row != kHfPlayer)
+    /* The Move's pointer on something: that's what the D-pad would be on. */
+    if (ws_pointing_ && hover && hover->row != 0 && hover->row != kHfPlayer &&
+        std::find(order.begin(), order.end(), hover->row) != order.end())
     {
         if (hover->row != ws_focus_)
             enter(hover->row);
         if (hover->choice >= 0 && hover->choice < 1000)
         {
-            if (hover->row == kHfTiles)
-                ws_front_ = hover->choice;
+            if (hover->row == kHfRemote || hover->row == kHfNunchuk)
+                ws_col_ = hover->choice;
             else if (const HubRow *r = find_row(hover->row))
                 if (r->kind == kHkButtons || r->kind == kHkSwatch)
                     ws_sub_ = hover->choice;
@@ -3971,124 +3822,29 @@ App::Action App::update_ctl_hub(bool up, bool down, bool left, bool right)
         enter(order[std::size_t(idx + 1)]);
         sfx(Sound::MenuScroll);
     }
-    auto open_section = [&](int sec) {
-        bool exists = false;
-        for (const HubSection &s : secs)
-            exists |= s.id == sec;
-        ws_view_ = 1;
-        ws_open_ = exists ? sec : -1;
-        enter(exists ? kHfHead + sec : kHfHead + secs.front().id);
-        sfx(Sound::DetailsFlip);
-    };
-    auto coming = [&](bool main, int which) {
-        /* One not here yet: what it is, and that it's coming. */
-        const char *name = main ? (which == 2 ? "Wii Remote" : nullptr)
-                                : (which == 2 ? "Navigation controller" : nullptr);
-        ws_note_ = name ? trf("{what} is available in a future update.", {{"what", tr(name)}})
-                        : tr("Available in a future update.");
-        ws_note_time_ = time_;
-        sfx(Sound::MenuScroll);
-    };
-    auto choose_controller = [&](int focus, int choice) {
-        if (ws_choose(focus == kHfRemote ? kCrRemote : kCrNunchuk, choice))
-            ctl_keep();
-    };
-    auto open_tile = [&](int tile) {
-        if (ws_phone_ && !other_of(c))
-        {
-            /* 5.1: the phone's tiles */
-            if (tile == 2)
-            {
-                porpoise::phonepad::set_smoothing((porpoise::phonepad::smoothing() + 1) % 5);
-                sfx(Sound::MovingTab);
-            }
-            else if (!porpoise::phonepad::player_connected(0) && ws_in_game_)
-            {
-                /* (over a game the code is on the tile itself: Porpoise's dialogs aren't drawn there) */
-                ws_note_ = tr(tile == 0 ? "Scan with your phone's camera" : "Connect your phone first");
-                ws_note_time_ = time_;
-                sfx(Sound::MenuScroll);
-            }
-            else if (!porpoise::phonepad::player_connected(0))
-                open_phone_connect();
-            else
-            {
-                ws_note_ = tile == 1 ? tr("On the phone: Settings, then Set Up Pointing") : tr("Your phone is connected.");
-                ws_note_time_ = time_;
-                sfx(Sound::MenuScroll);
-            }
-            return;
-        }
-        if (tile == 0)
-            open_section(kHsHold);
-        else if (tile == 1)
-        {
-            if (c == WiiGameCube)
-            {
-                ws_note_ = tr("A GameCube controller has nothing to calibrate.");
-                ws_note_time_ = time_;
-            }
-            else
-                ctl_activate(0, pointing ? kHaCalibrate : kHaSetUp);
-        }
-        else
-            open_section(c == WiiGameCube ? kHsButtons : kHsMotion);
-    };
-    if (ws_focus_ != kHfRemote || ws_pointing_)
-        ws_main_at_ = -1; /* (only while the D-pad is on the main row) */
+    const bool tiles = ws_focus_ == kHfRemote || ws_focus_ == kHfNunchuk;
+    const int tile_count = ws_focus_ == kHfRemote ? 4 : int(hub_as().size());
+    const int in_use = ws_focus_ == kHfRemote ? hub_device() : hub_as_now();
     const int dir = left ? -1 : right ? 1 : 0;
     if (dir && !(up || down))
     {
-        if (ws_focus_ == kHfRemote || ws_focus_ == kHfNunchuk)
+        if (ws_focus_ == kHfPlayer)
         {
-            const bool main = ws_focus_ == kHfRemote;
-            const int other = other_of(c);
-            const int in_use = other ? -1 : ws_phone_ ? 3 : ws_move_ ? 1 : 0;
-            const int cur = main ? (ws_main_at_ >= 0 ? ws_main_at_ : other ? (dir > 0 ? -1 : 2) : in_use)
-                                 : (second_of(c, ws_move_, ws_nav_) < 0 ? (dir > 0 ? -1 : 3)
-                                                                         : second_of(c, ws_move_, ws_nav_));
-            const int count = main ? 4 : 3;
-            bool chose = false;
-            for (int k = cur + dir; k >= 0 && k < count; k += dir)
-            {
-                if (main && k == 2)
-                {
-                    /* 5.1: real Wii Remotes are a setting for every Wii game, and their page takes
-                     * the hub's place: the tile is stopped on and Cross chooses it. (Moving chose it,
-                     * so it was switched on in passing, and Phone beyond it was never reached.) */
-                    ws_main_at_ = 2;
-                    ws_note_ = tr("Press Cross to play with real Wii Remotes through a DolphinBar.");
-                    ws_note_time_ = time_;
-                    sfx(Sound::MenuScroll);
-                    chose = true;
-                    break;
-                }
-                if (main && ws_main_at_ >= 0 && k == in_use)
-                {
-                    ws_main_at_ = -1; /* back on the one in use */
-                    sfx(Sound::MenuScroll);
-                    chose = true;
-                    break;
-                }
-                if (ws_choose(main ? kCrRemote : kCrNunchuk, k))
-                {
-                    if (main)
-                        ws_main_at_ = -1;
-                    ctl_keep();
-                    chose = true;
-                    break;
-                }
-            }
-            if (!chose && cur + dir >= 0 && cur + dir < count)
-                coming(main, cur + dir); /* only ones not here yet that way */
+            hub_player(ws_player_ + dir);
+            return Action::None;
         }
-        else if (ws_focus_ == kHfTiles)
+        if (tiles)
         {
-            const int was = ws_front_;
-            ws_front_ = std::clamp(ws_front_ + dir, 0, 2);
-            if (was != ws_front_)
-                sfx(Sound::MovingTab);
+            /* 5.5: moving only moves; Cross picks. (Passing over a controller switched to it,
+             * and some of them open a page of their own.) */
+            const int cur = ws_col_ >= 0 ? ws_col_ : std::max(0, in_use);
+            const int to = std::clamp(cur + dir, 0, tile_count - 1);
+            if (to != cur)
+                sfx(Sound::MenuScroll);
+            ws_col_ = to;
         }
+        else if (ws_focus_ >= kHfActs && ws_focus_ < kHfActs + int(todo.size()))
+            return hub_do(todo[std::size_t(ws_focus_ - kHfActs)].act, dir);
         else if (const HubRow *r = find_row(ws_focus_))
         {
             if (r->kind == kHkButtons)
@@ -4109,37 +3865,26 @@ App::Action App::update_ctl_hub(bool up, bool down, bool left, bool right)
     }
     if (cross)
     {
+        /* What the pointer is on, else what the D-pad is on. */
         int focus = ws_focus_, choice = -1;
-        if (ws_pointing_)
+        const bool aimed = ws_pointing_ && hover && std::find(order.begin(), order.end(), hover->row) != order.end();
+        if (aimed)
         {
-            if (!hover)
-                return Action::None;
             focus = hover->row;
             choice = hover->choice;
         }
-        if (focus == kHfRemote && !ws_pointing_ && ws_main_at_ == 2)
+        if (focus == kHfRemote || focus == kHfNunchuk)
         {
-            ws_main_at_ = -1;
-            choose_controller(kHfRemote, 2); /* real Wii Remotes, asked for */
-        }
-        else if (focus == kHfRemote || focus == kHfNunchuk)
-        {
-            if (choice <= kWsLocked)
-                coming(focus == kHfRemote, kWsLocked - choice);
-            else if (choice >= 0)
-                choose_controller(focus, choice);
+            const int i = choice >= 0 ? choice : ws_col_ >= 0 ? ws_col_ : in_use;
+            if (focus == kHfRemote ? hub_take_device(i) : hub_take_as(i))
+                ws_col_ = -1;
             else
-                enter(focus == kHfRemote ? kHfNunchuk : ws_view_ == 0 ? kHfTiles : kHfHead + secs.front().id);
+                enter(focus == kHfRemote && !hub_as().empty() ? int(kHfNunchuk) : int(kHfActs)); /* (already so: on to the next) */
         }
-        else if (focus == kHfTiles)
-            open_tile(choice >= 0 ? choice : ws_front_);
-        else if (focus == kHfAll)
-        {
-            ws_view_ = 1;
-            ws_open_ = -1;
-            enter(kHfHead + secs.front().id);
-            sfx(Sound::DetailsFlip);
-        }
+        else if (focus == kHfPlayer)
+            enter(kHfRemote);
+        else if (focus >= kHfActs && focus < kHfActs + int(todo.size()))
+            return hub_do(todo[std::size_t(focus - kHfActs)].act, 0);
         else if (focus >= kHfHead && focus < kHfHead + 100)
         {
             const int sec = focus - kHfHead;
@@ -4157,7 +3902,7 @@ App::Action App::update_ctl_hub(bool up, bool down, bool left, bool right)
                 else if (b >= 0 && b < int(r->icons.size()) && r->icons[std::size_t(b)] == kHaIgnore)
                     ws_choose(kCrColor, 8); /* (it says why it can't) */
             }
-            else if (r->kind == kHkSlider && ws_pointing_ && hover)
+            else if (r->kind == kHkSlider && aimed)
             {
                 /* Where on the bar the pointer is. */
                 const float f = (ws_px_ - (hover->x + 14)) / std::max(1.0f, hover->w - 28);
@@ -4170,7 +3915,244 @@ App::Action App::update_ctl_hub(bool up, bool down, bool left, bool right)
                 if (r->kind != kHkSeg || r->ok[std::size_t(std::clamp(choice, 0, int(r->ok.size()) - 1))])
                     ctl_change(r->id, 0, choice);
             }
+            else if (r->kind == kHkSeg)
+            {
+                /* Cross goes on to the next one, and round (it did nothing). */
+                const int n = int(r->opts.size());
+                for (int k = 1; k < n; ++k)
+                    if (r->ok[std::size_t((std::max(0, r->cur) + k) % n)])
+                    {
+                        ctl_change(r->id, 0, (std::max(0, r->cur) + k) % n);
+                        break;
+                    }
+            }
         }
+    }
+    return Action::None;
+}
+
+/* ---- 5.5: the hub's front page ------------------------------------------------------
+ * Two choices, the same for every player: what you're holding, and what it plays as. Then what
+ * there is to do about it, each with where it stands. */
+
+namespace
+{
+enum HubDoAct
+{
+    kDoPlay,
+    kDoCalibrate,
+    kDoLevel,
+    kDoButtons,
+    kDoFeel,
+    kDoAll,
+    kDoPhone,
+    kDoPhonePoint,
+    kDoPhoneSteady,
+    kDoRemotes,
+};
+constexpr int kNoArt = -9; /* hub_tile: one picture, not two */
+const char *const kPhoneSteady[5] = {"Quickest", "Quick", "Balanced", "Steady", "Steadiest"};
+} // namespace
+
+int App::hub_device() const
+{
+    return ws_real_ ? 2 : ws_phone_ ? 3 : ws_move_ && !other_of(ws_controller_) ? 1 : 0;
+}
+
+std::vector<App::HubAs> App::hub_as() const
+{
+    switch (hub_device())
+    {
+    case 1:
+        return {{tr("Remote + Nunchuk (DualSense)"), 2, 0, WiiRemoteNunchuk, false},
+                {tr("Remote + Nunchuk (Navigation)"), 2, 9, WiiRemoteNunchuk, true},
+                {tr("Remote"), 3, kNoArt, WiiRemote, false}};
+    case 2: return {}; /* itself, with whatever is plugged into it */
+    case 3:
+        return {{tr("Remote + Nunchuk (DualSense)"), 20, 0, WiiRemoteNunchuk, false}, {tr("Remote"), 3, kNoArt, WiiRemote, false}};
+    default:
+        return {{tr("Remote + Nunchuk"), 3, 11, WiiRemoteNunchuk, false},
+                {tr("Two DualSense"), 0, 0, WiiTwoControllers, false},
+                {tr("Remote"), 3, kNoArt, WiiRemote, false},
+                {tr("Remote Sideways"), 13, kNoArt, WiiSideways, false},
+                {tr("Classic Controller"), 4, kNoArt, WiiClassic, false},
+                {tr("GameCube Controller"), 5, kNoArt, WiiGameCube, false}};
+    }
+}
+
+int App::hub_as_now() const
+{
+    const std::vector<HubAs> all = hub_as();
+    for (std::size_t i = 0; i < all.size(); ++i)
+        if (all[i].controller == ws_controller_ && (hub_device() != 1 || ws_controller_ != WiiRemoteNunchuk || all[i].nav == ws_nav_))
+            return int(i);
+    return -1;
+}
+
+std::vector<App::HubDo> App::hub_todo()
+{
+    std::vector<HubDo> out;
+    const Settings &t = ws_settings();
+    const int c = ws_controller_, device = hub_device();
+    if (ws_launch_)
+        out.push_back({kDoPlay, tr("Play Now"), ws_game_ ? ws_game_->title : std::string(), 1});
+    if (device == 2)
+    {
+        bool good = false;
+        const std::string state = real_remote_state(good);
+        out.push_back({kDoRemotes, tr("Set Up Wii Remotes"), state, good ? 1 : 2});
+        return out;
+    }
+    if (device == 3)
+    {
+        int n = 0;
+        for (int p = 0; p < porpoise::pad::kMaxPlayers; ++p)
+            n += porpoise::phonepad::player_connected(p) ? 1 : 0;
+        out.push_back({kDoPhone, tr("Connect a Phone"), n ? trf("{n} connected", {{"n", std::to_string(n)}}) : tr("Scan the code"), n ? 1 : 2});
+        out.push_back({kDoPhonePoint, tr("Set Up Pointing"), tr("On the phone, in its settings"), 0});
+        out.push_back({kDoPhoneSteady, tr("Pointer Steadiness"), tr(kPhoneSteady[std::clamp(porpoise::phonepad::smoothing(), 0, 4)]), 0});
+        return out;
+    }
+    if (points(c))
+    {
+        const bool done = t.wii_speed == 0 && t.wii_screen_x > 0;
+        out.push_back({kDoCalibrate, tr("Calibrate the Pointer"), done ? tr("Done") : tr("Not done yet: about 30 seconds"), done ? 1 : 2});
+    }
+    else if (c != WiiGameCube)
+        out.push_back({kDoLevel, tr("Set It Level"), tr("For tilting and steering"), 0});
+    const int set = std::clamp(t.wii_buttons_use, 0, 2);
+    out.push_back({kDoButtons, tr("Buttons"),
+                   c == WiiGameCube ? tr("The GameCube's") : set == 0 ? tr("Porpoise's set") : set == 1 ? tr("Mine 1") : tr("Mine 2"), 0});
+    if (c != WiiGameCube)
+        out.push_back({kDoFeel, tr("Motion and Feel"),
+                       ws_move_ ? tr("Swing Strength") + " " + std::to_string(t.wii_swing) + "%"
+                                : tr("Flick to Shake") + " " + (t.wii_shake ? tr("on") : tr("off")), 0});
+    out.push_back({kDoAll, tr("All Settings"), tr("Grip, pointer, saved setups"), 0});
+    return out;
+}
+
+/* What you're holding, picked. False when it's that already. */
+bool App::hub_take_device(int device)
+{
+    if (device < 0 || device > 3 || device == hub_device())
+        return false;
+    if (ws_real_)
+        ws_set_real_remotes(false);
+    if (device == 2)
+    {
+        ws_phone_ = false;
+        ws_set_real_remotes(true);
+        return true;
+    }
+    if (device == 3)
+    {
+        /* 5.1: the phone as the Remote: Phone as Wii Remote on, and its code to scan. */
+        ws_phone_ = true;
+        ws_move_ = false;
+        if (!settings_->phone_pointer)
+        {
+            settings_->phone_pointer = draft_.phone_pointer = true;
+            settings_->save(settings_path_);
+        }
+        porpoise::phonepad::set_enabled(true);
+        if (!porpoise::phonepad::player_connected(0) && !ws_in_game_)
+            open_phone_connect();
+    }
+    else
+    {
+        ws_phone_ = false;
+        ws_move_ = device == 1;
+    }
+    if (device != 0 && ws_controller_ != WiiRemote)
+        ws_controller_ = WiiRemoteNunchuk;
+    ctl_keep();
+    sfx(Sound::MovingTab);
+    return true;
+}
+
+/* What it plays as, picked. */
+bool App::hub_take_as(int i)
+{
+    const std::vector<HubAs> all = hub_as();
+    if (i < 0 || i >= int(all.size()) || i == hub_as_now())
+        return false;
+    const HubAs &as = all[std::size_t(i)];
+    ws_controller_ = as.controller;
+    ws_nav_ = as.nav;
+    if (ws_nav_)
+        ws_note_ = tr("The Navigation controller connects through Move Management by REXCRAFT88, "
+                      "which has to be running. Its stick is the Nunchuk's, L1 and L2 are C and Z."),
+        ws_note_time_ = time_;
+    else if (ws_controller_ == WiiTwoControllers && !porpoise::pad::connected(1))
+        ws_note_ = tr("Sign in a second user on the PS5 and turn their DualSense on: it's the Nunchuk."), ws_note_time_ = time_;
+    ctl_keep();
+    sfx(Sound::MovingTab);
+    return true;
+}
+
+App::Action App::hub_do(int act, int dir)
+{
+    const auto note = [&](const std::string &text) {
+        ws_note_ = text;
+        ws_note_time_ = time_;
+        sfx(Sound::MenuScroll);
+    };
+    if (act == kDoPhoneSteady)
+    {
+        const int n = porpoise::phonepad::smoothing();
+        porpoise::phonepad::set_smoothing(dir ? std::clamp(n + dir, 0, 4) : (n + 1) % 5);
+        sfx(Sound::MovingTab);
+        return Action::None;
+    }
+    if (dir)
+        return Action::None;
+    ws_front_ = std::max(0, ws_focus_ - kHfActs);
+    const auto section = [&](int sec) {
+        const std::vector<HubSection> secs = ctl_sections();
+        const bool exists = std::any_of(secs.begin(), secs.end(), [&](const HubSection &s) { return s.id == sec; });
+        ws_view_ = 1;
+        ws_open_ = exists ? sec : -1;
+        ws_focus_ = kHfHead + (exists ? sec : secs.front().id);
+        ws_sub_ = 0;
+        ws_scroll_ = ws_scroll_to_ = 0;
+        sfx(Sound::DetailsFlip);
+    };
+    switch (act)
+    {
+    case kDoPlay:
+    {
+        ctl_keep();
+        sfx(Sound::LaunchGame);
+        const bool launch = ws_game_ && !ws_in_game_;
+        close_wii_setup();
+        if (launch)
+        {
+            porpoise::pad::set_wii(WiiConfig{});
+            launch_ = ws_game_;
+            launch_state_ = ws_state_;
+            return Action::Launch;
+        }
+        break;
+    }
+    case kDoCalibrate: ctl_activate(0, kHaCalibrate); break;
+    case kDoLevel: ctl_activate(0, kHaSetUp); break;
+    case kDoButtons: section(kHsButtons); break;
+    case kDoFeel: section(kHsMotion); break;
+    case kDoAll: section(-1); break;
+    case kDoPhone:
+        if (ws_in_game_)
+            note(tr("Scan with your phone's camera")); /* (its code is beside this) */
+        else
+            open_phone_connect();
+        break;
+    case kDoPhonePoint:
+        note(porpoise::phonepad::player_connected(0) ? tr("On the phone: Settings, then Set Up Pointing") : tr("Connect your phone first"));
+        break;
+    case kDoRemotes:
+        ws_real_page_ = true;
+        sfx(Sound::DetailsFlip);
+        break;
+    default: break;
     }
     return Action::None;
 }
@@ -4269,21 +4251,7 @@ void App::ctl_scene(int scene, float x, float y, float w, float h, float alpha, 
     switch (scene)
     {
     case kHcHold:
-    case kHcOther:
     {
-        if (scene == kHcOther && other)
-        {
-            /* The controller it plays as: the DualSense's buttons for it. */
-            if (other == 3)
-                draw_diagram(kDiaDualSense, gc_labels(t.mapping()), x + 10, y + 10, w - 20, h - 20, alpha);
-            else
-            {
-                const int pose = other == 2 ? PoseFlat : expected_pose(cfg, false);
-                draw_diagram(kDiaDualSense, ds_labels(wii_layout(cfg, false, pose), false), x + 10, y + 10, w - 20, h - 20,
-                             alpha);
-            }
-            return;
-        }
         /* The TV at the top: everything points to it. */
         if (!small)
         {
@@ -4513,27 +4481,6 @@ void App::ctl_scene(int scene, float x, float y, float w, float h, float alpha, 
         }
         return;
     }
-    case kHcSensor:
-    {
-        const float tw = w * 0.6f, th = tw * 9.0f / 16.0f, tx = cx - tw * 0.5f, ty = y + 100;
-        tv(tx, ty, tw, th);
-        const float bw = tw * 0.42f;
-        for (float d = cx - bw * 0.5f; d < cx + bw * 0.5f; d += 18)
-            g.panel(d, ty + th + 22, 10, 6, A(rgba(0xFFFFFF, 0.45f)), 1, 3);
-        /* 5.1: real Wii Remotes are here (the DolphinBar is their sensor bar). */
-        const float ly = ty + th * 0.5f;
-        g.text_mid(Font::Bold, ts(22), cx, ly, A(kWhite), Align::Center, tr("Used by real Wii Remotes"));
-        float ty2 = ty + th + 76;
-        for (const std::string &l : wrap(g, Font::Regular, ts(19),
-                                         tr("The PlayStation controllers don't need a sensor bar: the gyro or the camera "
-                                            "does its job. Real Wii Remotes use the DolphinBar as theirs."),
-                                         tw + 80, 3))
-        {
-            g.text_mid(Font::Regular, ts(19), cx, ty2, A(kSoft), Align::Center, l);
-            ty2 += 28;
-        }
-        return;
-    }
     default: /* kHcCal: the five points on a screen, done or not */
     {
         const float tw = std::min(w * 0.82f, h * 1.5f), th = tw * 9.0f / 16.0f, tx = cx - tw * 0.5f, ty = y + (h - th) * 0.5f;
@@ -4556,14 +4503,245 @@ void App::ctl_scene(int scene, float x, float y, float w, float h, float alpha, 
     }
 }
 
+/* A tile to pick from: one or two pictures and a name. What the D-pad is on is lit with a bright
+ * edge; the one in use has a check, wherever the D-pad is (both looked alike before). */
+void App::hub_tile(int row, int i, float tx, float top, float tw, float th, const std::string &label, int icon, int icon2,
+                   bool in_use, bool ok, bool focused, float alpha)
+{
+    Gfx &g = *g_;
+    const int hit = int(ws_hits_.size());
+    ws_hits_.push_back({tx, top, tw, th, row, ok ? i : -1});
+    const bool lit = (focused || (ws_ptr_a_ > 0.5f && ws_hover_ == hit)) && ok;
+    const float a = (ok ? 1.0f : 0.38f) * alpha;
+    const Color fill = lit ? rgba(0x1D45B8, 0.92f) : in_use ? rgba(0x14307E, 0.88f) : rgba(0x0B1747, 0.70f);
+    const Color rim = lit ? kIcy : in_use ? rgba(0x6F8FF0, 0.9f) : rgba(0x3D4F9E, 0.7f);
+    g.panel(tx, top, tw, th, with_alpha(fill, fill.a * a), 0.8f, 22, with_alpha(rim, rim.a * a), lit ? 3.4f : in_use ? 1.8f : 1.2f, 0,
+            0.12f);
+    const Color ink = with_alpha(lit || in_use ? kWhite : kSoft, a);
+    const float cy = top + th * 0.40f, size = std::min(th * 0.58f, tw * 0.5f);
+    const auto art = [&](int which, float cx) {
+        if (which == 13)
+        {
+            /* The Remote held sideways: its picture turned a quarter (its top to the left). */
+            const float hs = size * 0.5f;
+            const Corner q[4] = {{cx - hs, cy + hs, 1}, {cx - hs, cy - hs, 1}, {cx + hs, cy - hs, 1}, {cx + hs, cy + hs, 1}};
+            const float uv[4] = {3.0f / 10.0f, 0.0f, 4.0f / 10.0f, 1.0f};
+            if (gl_ctl_)
+                g.quad3d(gl_ctl_, q, size, size, g.toned() || glass() ? g.tone(ink) : ink, 0.01f, false, false, uv);
+        }
+        else if (which == 20)
+        {
+            /* A phone, and a green dot when one is connected. */
+            const float ph = size * 0.92f, pw = ph * 0.52f, x0 = cx - pw * 0.5f, y0 = cy - ph * 0.5f;
+            g.panel(x0, y0, pw, ph, with_alpha(ink, 0.0f), 1, pw * 0.22f, ink, 3.0f);
+            g.panel(cx - pw * 0.16f, y0 + ph * 0.09f, pw * 0.32f, 3.5f, ink, 1, 1.75f);
+            if (porpoise::phonepad::player_connected(0))
+                in_true_color([&] { g.panel(x0 + pw + 8, y0 - 2, 14, 14, with_alpha(rgba(0x7CF0B4), a), 1, 7); });
+        }
+        else if (which == 11)
+        {
+            /* The Nunchuk: its cord, the shell and the stick. */
+            const float nh = size * 0.74f, nw = nh * 0.50f, y0 = cy - nh * 0.5f + size * 0.06f;
+            g.panel(cx - 1.6f, cy - size * 0.5f, 3.2f, size * 0.18f, ink, 1, 1.6f);
+            g.panel(cx - nw * 0.5f, y0, nw, nh, ink, 1, nw * 0.5f);
+            g.panel(cx - nw * 0.27f, y0 + nw * 0.24f, nw * 0.54f, nw * 0.54f, with_alpha(fill, a), 1, nw * 0.27f);
+            g.panel(cx - nw * 0.14f, y0 + nw * 0.37f, nw * 0.28f, nw * 0.28f, ink, 1, nw * 0.14f);
+        }
+        else if (which == -2)
+        {
+            /* "Same as Player 1": player 1's color, numbered. */
+            const float r = size * 0.30f;
+            const Color c1 = with_alpha(rgba(player_hex(0)), a);
+            in_true_color([&] { g.panel(cx - r, cy - r, 2 * r, 2 * r, with_alpha(c1, 0.22f * a), 1, r, c1, 2.4f); });
+            g.text_mid(Font::Bold, ts(26), cx, cy, ink, Align::Center, "P1");
+        }
+        else if (which >= 0)
+        {
+            ctl_art(which, cx, cy, size, ink);
+            if (which == 2)
+                draw_move_ball(cx, cy, size, a);
+        }
+        else
+            g.panel(cx - 18, cy - 2, 36, 4, ink, 1, 2); /* none: a dash */
+    };
+    if (icon2 == kNoArt)
+        art(icon, tx + tw * 0.5f);
+    else
+    {
+        const float apart = icon == 0 && icon2 == 0 ? 0.58f : 0.42f;
+        art(icon, tx + tw * 0.5f - size * apart);
+        art(icon2, tx + tw * 0.5f + size * apart);
+    }
+    if (in_use)
+        in_true_color([&] {
+            const float r = 13, bx = tx + tw - 26, by = top + 26;
+            g.panel(bx - r, by - r, 2 * r, 2 * r, with_alpha(rgba(0x35D2FF), alpha), 1, r);
+            ctl_line(bx - 5.5f, by + 0.5f, bx - 1.5f, by + 4.5f, 2.8f, with_alpha(rgba(0x04222C), alpha));
+            ctl_line(bx - 2.2f, by + 4.5f, bx + 6.0f, by - 4.5f, 2.8f, with_alpha(rgba(0x04222C), alpha));
+        });
+    g.text_mid(Font::SemiBold, ts(20), tx + tw * 0.5f, top + th * 0.82f, ink, Align::Center,
+               fit(g, Font::SemiBold, ts(20), label, tw - 20));
+}
+
+/* Player 1's front page: what you're holding, what it plays as, and what there is to do, with a
+ * picture beside it of whatever the D-pad is on. */
+void App::draw_hub_front(double time)
+{
+    (void)time;
+    Gfx &g = *g_;
+    const int device = hub_device(), c = ws_controller_;
+    const bool focusing = ws_ptr_a_ < 0.5f;
+    const std::vector<HubAs> as = hub_as();
+    const std::vector<HubDo> todo = hub_todo();
+    constexpr float kX = 90, kW = 1740, kGapX = 16, kTileH = 118;
+    auto heading = [&](float y, const std::string &name, const std::string &hint, bool on) {
+        const float w = g.text_mid(Font::Bold, ts(22), kX, y, on ? kWhite : kSoft, Align::Left, name);
+        g.text_mid(Font::Regular, ts(18), kX + w + 12, y, with_alpha(kLavender, 0.9f), Align::Left, hint);
+    };
+    auto state = [&](float y, const std::string &text, bool good) {
+        const Color ink = good ? rgba(0x8FF0BD) : rgba(0xFFC85C);
+        const float w = g.text_mid(Font::SemiBold, ts(19), kX + kW, y, ink, Align::Right, text);
+        in_true_color([&] { g.panel(kX + kW - w - 24, y - 6, 12, 12, ink, 1, 6); });
+    };
+    /* What you're holding. */
+    {
+        const bool on = focusing && ws_focus_ == kHfRemote;
+        heading(158, tr("Controller"), tr("What you're holding"), on);
+        bool good = true;
+        std::string text;
+        switch (device)
+        {
+        case 1:
+            good = porpoise::move::status().connected;
+            text = good ? tr("The Move is on") : tr("Turn the Move on");
+            break;
+        case 2: text = real_remote_state(good); break;
+        case 3:
+            good = porpoise::phonepad::player_connected(0);
+            text = good ? tr("Phone connected") : tr("Waiting for a phone");
+            break;
+        default:
+            good = porpoise::pad::connected(0);
+            text = good ? tr("DualSense connected") : tr("Turn the DualSense on");
+            break;
+        }
+        state(158, text, good);
+        const std::string names[4] = {tr("DualSense"), tr("PlayStation Move"), tr("Wii Remote"), tr("Phone")};
+        const int icons[4] = {0, 2, 3, 20};
+        const float tw = (kW - 3 * kGapX) / 4.0f;
+        const int at = ws_col_ >= 0 ? ws_col_ : device;
+        for (int i = 0; i < 4; ++i)
+            hub_tile(kHfRemote, i, kX + float(i) * (tw + kGapX), 180, tw, kTileH, names[i], icons[i], kNoArt, i == device, true,
+                     on && i == at, 1.0f);
+    }
+    /* What it plays as. */
+    {
+        const bool on = focusing && ws_focus_ == kHfNunchuk;
+        heading(330, tr("Plays As"), tr("What the Wii game sees"), on);
+        if (const Advice *a = advice_for(ws_game_); a && !as.empty())
+        {
+            const bool match = a->controller == c;
+            state(330, match ? tr("Recommended for this game") : tr("Recommended: ") + tr(wii_controller_name(a->controller)), match);
+        }
+        const int now = hub_as_now(), at = ws_col_ >= 0 ? ws_col_ : std::max(0, now), n = int(as.size());
+        const float tw = n ? (kW - float(n - 1) * kGapX) / float(n) : kW;
+        for (int i = 0; i < n; ++i)
+            hub_tile(kHfNunchuk, i, kX + float(i) * (tw + kGapX), 352, tw, kTileH, as[std::size_t(i)].label, as[std::size_t(i)].icon,
+                     as[std::size_t(i)].icon2, i == now, true, on && i == at, 1.0f);
+        if (n == 0)
+        {
+            g.panel(kX, 352, kW, kTileH, rgba(0x0B1747, 0.5f), 0.8f, 22, rgba(0x3D4F9E, 0.5f), 1.2f);
+            g.text_mid(Font::SemiBold, ts(23), 960, 352 + kTileH * 0.36f, kWhite, Align::Center, tr("Itself"));
+            g.text_mid(Font::Regular, ts(20), 960, 352 + kTileH * 0.68f, kLavender, Align::Center,
+                       fit(g, Font::Regular, ts(20), tr("Plug a Nunchuk or a Classic Controller into the Remote and the game sees it."), kW - 80));
+        }
+    }
+    /* The picture, and what there is to do. */
+    constexpr float kTop = 512, kH = 420, kLeftW = 1100, kGap = 26;
+    constexpr float kRx = kX + kLeftW + kGap, kRw = kW - kLeftW - kGap;
+    const int sel = ws_focus_ >= kHfActs && ws_focus_ < kHfActs + int(todo.size()) ? ws_focus_ - kHfActs : -1;
+    const int act = sel >= 0 ? todo[std::size_t(sel)].act : -1;
+    const int scene = act == kDoCalibrate || act == kDoPhonePoint ? int(kHcCal)
+                      : act == kDoButtons                         ? int(kHcButtons)
+                      : act == kDoFeel                            ? int(kHcMotion)
+                                                                  : int(kHcHold);
+    if (ws_pic_ == -2 || ws_pic_ < 0)
+    {
+        ws_pic_ = scene; /* (shown at once) */
+        ws_pic_at_ = -10;
+    }
+    if (scene != ws_pic_)
+    {
+        ws_pic_was_ = ws_pic_;
+        ws_pic_ = scene;
+        ws_pic_at_ = time_;
+    }
+    const float k = settings_->reduced_motion ? 1.0f : float(std::clamp((time_ - ws_pic_at_) / 0.20, 0.0, 1.0));
+    const float ease = k * k * (3 - 2 * k);
+    g.panel(kX, kTop, kLeftW, kH, rgba(0x0A1236, 0.5f), 0.8f, 30, rgba(0x3D4F9E, 0.7f), 1.2f);
+    auto picture = [&](int which, float a) {
+        const float cx = kX + kLeftW * 0.5f, cy = kTop + kH * 0.5f;
+        if (which == kHcHold && device >= 2)
+        {
+            if (device == 2)
+            {
+                ctl_art(3, cx, cy - 20, 250, with_alpha(kWhite, a));
+                g.text_mid(Font::Regular, ts(20), cx, kTop + kH - 44, with_alpha(kLavender, a), Align::Center,
+                           fit(g, Font::Regular, ts(20), tr("Real Wii Remotes connect through a DolphinBar on a USB port."), kLeftW - 80));
+                return;
+            }
+            /* 5.5: the next player without a phone: everyone joins from this one code. */
+            const int next = porpoise::phonepad::next_free();
+            std::string url = phone_url();
+            if (!url.empty() && next >= 0)
+                url += "/" + std::to_string(next + 1);
+            const float qs = 290;
+            if (Texture *code = url.empty() ? nullptr : report_qr(g, url))
+                g.image(code, cx - qs * 0.5f, kTop + 32, qs, qs, with_alpha(kWhite, a), 14);
+            const std::string foot = url.empty() ? tr("Connect the PS5 to Wi-Fi")
+                                     : next < 0  ? tr("Phone connected")
+                                     : next > 0  ? trf("Scan for player {n}", {{"n", std::to_string(next + 1)}})
+                                                 : tr("Scan with your phone's camera");
+            g.text_mid(Font::SemiBold, ts(22), cx, kTop + kH - 46, with_alpha(kWhite, a), Align::Center, foot);
+            return;
+        }
+        const bool wide = which == kHcButtons;
+        ctl_scene(which, kX + (wide ? 20.0f : 200.0f), kTop + 16, kLeftW - (wide ? 40.0f : 400.0f), kH - 32, a, true);
+    };
+    if (ws_pic_was_ >= 0 && ease < 1)
+        picture(ws_pic_was_, 1.0f - ease);
+    picture(ws_pic_, ease);
+    const int n = int(todo.size());
+    constexpr float kRowGap = 12;
+    const float rh = (kH - float(std::max(n, 1) - 1) * kRowGap) / float(std::max(n, 1));
+    for (int i = 0; i < n; ++i)
+    {
+        const HubDo &d = todo[std::size_t(i)];
+        const float y = kTop + float(i) * (rh + kRowGap);
+        const int hit = int(ws_hits_.size());
+        ws_hits_.push_back({kRx, y, kRw, rh, kHfActs + i, 0});
+        const bool lit = (focusing && sel == i) || (ws_ptr_a_ > 0.5f && ws_hover_ == hit);
+        g.panel(kRx, y, kRw, rh, lit ? rgba(0x1D45B8, 0.92f) : rgba(0x0B1747, 0.70f), 0.8f, 22, lit ? kIcy : rgba(0x3D4F9E, 0.7f),
+                lit ? 3.4f : 1.2f, 0, 0.12f);
+        g.text_mid(Font::Bold, ts(24), kRx + 30, y + rh * 0.5f - 15, kWhite, Align::Left, fit(g, Font::Bold, ts(24), d.title, kRw - 100));
+        const Color ink = d.mood == 1 ? rgba(0x8FF0BD) : d.mood == 2 ? rgba(0xFFC85C) : kLavender;
+        g.text_mid(Font::Regular, ts(19), kRx + 30, y + rh * 0.5f + 17, ink, Align::Left, fit(g, Font::Regular, ts(19), d.state, kRw - 100));
+        if (d.act == kDoPhoneSteady)
+        {
+            g.glyph(Glyph::Arrow, kRx + kRw - 66, y + rh * 0.5f, 13, lit ? kWhite : kSoft, -kPi * 0.5f);
+            g.glyph(Glyph::Arrow, kRx + kRw - 34, y + rh * 0.5f, 13, lit ? kWhite : kSoft, kPi * 0.5f);
+        }
+        else
+            g.glyph(Glyph::Arrow, kRx + kRw - 34, y + rh * 0.5f, 14, lit ? kWhite : kSoft, kPi * 0.5f);
+    }
+}
+
 void App::draw_ctl_hub(double time)
 {
     Gfx &g = *g_;
     ws_hits_.clear();
-    const Settings &t = ws_settings();
     const int c = ws_controller_;
     const int other = other_of(c);
-    const bool move = ws_move_ && !other;
     const bool focusing = ws_ptr_a_ < 0.5f;
     const std::vector<HubSection> secs = ctl_sections();
 
@@ -4574,6 +4752,13 @@ void App::draw_ctl_hub(double time)
         sub += trf("Player {n}", {{"n", std::to_string(ws_player_ + 1)}});
         if (ws_player_ > 0)
             sub += "   \xE2\x80\xA2   " + tr("Saved for every Wii game");
+        else if (ws_view_ == 1)
+        {
+            const std::vector<HubAs> as = hub_as();
+            const int now = hub_as_now();
+            if (now >= 0)
+                sub += "   \xE2\x80\xA2   " + as[std::size_t(now)].label;
+        }
         else if (ws_game_)
             sub += "   \xE2\x80\xA2   " + (ws_scope_ == 0 ? tr("Saved for just this game") : tr("Saved for every Wii game"));
         g.text_mid(Font::Regular, ts(22), 90, 108, kLavender, Align::Left, fit(g, Font::Regular, ts(22), sub, 900));
@@ -4584,253 +4769,17 @@ void App::draw_ctl_hub(double time)
         draw_hub_player(time);
         return;
     }
-    if (const Advice *a = advice_for(ws_game_))
-    {
-        const bool match = a->controller == c;
-        const std::string line = match ? tr("Recommended for this game") : tr("Recommended: ") + tr(wii_controller_name(a->controller));
-        g.text_mid(Font::SemiBold, ts(21), 1830, 108, match ? rgba(0x6BE3A8) : rgba(0xFFC85C), Align::Right,
-                   fit(g, Font::SemiBold, ts(21), line, 640));
-    }
-
-    /* A controller tile: its picture and its name; the ones that aren't here yet
-     * greyed (choosing one says it's coming: Oct 24, the tag clipped its edge). */
     ctl_art(-1, 0, 0, 0, kClear); /* (loads the pictures) */
-    auto tile = [&](int focus, int choice, float tx, float top, float tw, float th, const std::string &label,
-                    const std::string &tag, int icon, bool on, bool ok, bool focused, float fade) {
-        const int hit = int(ws_hits_.size());
-        ws_hits_.push_back({tx, top, tw, th, focus, ok ? choice : kWsLocked - choice});
-        const bool hovered = ws_ptr_a_ > 0.5f && ws_hover_ == hit && ok;
-        const float a = (ok ? 1.0f : 0.34f) * fade;
-        const Color fill = on ? rgba(0x1D45B8, 0.92f) : hovered ? rgba(0x14307E, 0.9f) : rgba(0x0B1747, 0.70f);
-        const Color rim = focused || hovered ? kIcy : on ? rgba(0x6F8FF0) : rgba(0x3D4F9E, 0.8f);
-        g.panel(tx, top, tw, th, with_alpha(fill, fill.a * a), 0.8f, 22, with_alpha(rim, rim.a * a),
-                focused || hovered ? 2.8f : 1.4f, focused ? 8.0f : 0.0f, 0.12f);
-        const Color ink = with_alpha(on || hovered || focused ? kWhite : kSoft, a);
-        const float icon_cy = top + th * 0.40f, size = std::min(th * 0.62f, tw * 0.6f);
-        if (icon == 20)
-        {
-            /* 5.1: a phone, and a green dot when one is connected */
-            const float ph = size * 0.92f, pw2 = ph * 0.52f, x0 = tx + tw * 0.5f - pw2 * 0.5f, y0 = icon_cy - ph * 0.5f;
-            g.panel(x0, y0, pw2, ph, with_alpha(ink, 0.0f), 1, pw2 * 0.22f, ink, 3.0f);
-            g.panel(tx + tw * 0.5f - pw2 * 0.16f, y0 + ph * 0.09f, pw2 * 0.32f, 3.5f, ink, 1, 1.75f);
-            if (porpoise::phonepad::player_connected(0))
-                g.panel(x0 + pw2 + 8, y0 - 2, 14, 14, with_alpha(rgba(0x7CF0B4), a), 1, 7);
-        }
-        else if (icon >= 0 && gl_ctl_)
-        {
-            if (icon == 13)
-            {
-                /* The Remote held sideways: its picture turned a quarter (its top to the left). */
-                const float hs = size * 0.5f;
-                const Corner q[4] = {{tx + tw * 0.5f - hs, icon_cy + hs, 1}, {tx + tw * 0.5f - hs, icon_cy - hs, 1},
-                                     {tx + tw * 0.5f + hs, icon_cy - hs, 1}, {tx + tw * 0.5f + hs, icon_cy + hs, 1}};
-                const float uv[4] = {3.0f / 10.0f, 0.0f, 4.0f / 10.0f, 1.0f};
-                g.quad3d(gl_ctl_, q, size, size, g.toned() ? g.tone(ink) : ink, 0.01f, false, false, uv);
-            }
-            else
-            {
-                ctl_art(icon, tx + tw * 0.5f, icon_cy, size, ink);
-                if (icon == 2)
-                    draw_move_ball(tx + tw * 0.5f, icon_cy, size, a);
-            }
-        }
-        else
-            g.panel(tx + tw * 0.5f - 18, icon_cy - 2, 36, 4, ink, 1, 2); /* None: a dash */
-        (void)tag;
-        const float ly = top + th * 0.82f;
-        g.text_mid(Font::SemiBold, ts(20), tx + tw * 0.5f, ly, ink, Align::Center,
-                   fit(g, Font::SemiBold, ts(20), label, tw - 16));
-    };
-
-    /* The main controller, then the second one: side by side across the top. */
-    {
-        const float top = 180, th = 106, gap = 14, group = 48;
-        const float tw = (1740 - 5 * gap - group) / 7.0f;
-        const float x1 = 90, x2 = 90 + 4 * tw + 3 * gap + group;
-        const float dim = other ? 0.55f : 1.0f;
-        auto heading = [&](float hx, const std::string &name, const std::string &hint, bool on) {
-            const float w = g.text_mid(Font::Bold, ts(22), hx, 158, with_alpha(on ? kWhite : kSoft, dim), Align::Left, name);
-            g.text_mid(Font::Regular, ts(18), hx + w + 12, 158, with_alpha(kLavender, 0.9f * dim), Align::Left, hint);
-        };
-        const bool on_main = focusing && ws_focus_ == kHfRemote, on_second = focusing && ws_focus_ == kHfNunchuk;
-        heading(x1, tr("Main controller"), tr("plays as the Wii Remote"), on_main);
-        heading(x2, tr("Second controller"), tr("plays as the Nunchuk"), on_second);
-        const int main_on = other ? -1 : ws_phone_ ? 3 : ws_move_ ? 1 : 0;
-        const std::string names[4] = {tr("DualSense"), tr("PlayStation Move"), tr("Wii Remote"), tr("Phone")};
-        const int icons[4] = {0, 2, 3, 20};
-        for (int i = 0; i < 4; ++i)
-            tile(kHfRemote, i, x1 + float(i) * (tw + gap), top, tw, th, names[i], "", icons[i], i == main_on, true,
-                 on_main && i == (ws_main_at_ >= 0 ? ws_main_at_ : main_on), dim);
-        const int second_on = other ? -1 : second_of(c, ws_move_, ws_nav_);
-        for (int i = 0; i < 3; ++i)
-        {
-            const std::string label = ws_move_ ? (i == 0 ? tr("None") : i == 1 ? tr("DualSense") : tr("Navigation"))
-                                               : (i == 0 ? tr("None") : i == 1 ? tr("Same DualSense") : tr("Second DualSense"));
-            tile(kHfNunchuk, i, x2 + float(i) * (tw + gap), top, tw, th, label, "",
-                 i == 0 ? -1 : ws_move_ && i == 2 ? 9 : 0, i == second_on, true, on_second && i == second_on, dim);
-        }
-        if (other)
-            g.text_mid(Font::SemiBold, ts(18), 1830, 158, rgba(0xFFC85C), Align::Right,
-                       trf("Playing as: {what}", {{"what", tr(wii_controller_name(c))}}));
-        else
-        {
-            /* What the two rows add up to (Oct 25: one DualSense as the Remote
-             * and the Nunchuk is "Same DualSense"). */
-            const std::string what = ws_phone_ ? (c == WiiRemote ? tr("Remote, your phone") : tr("Remote + Nunchuk, phone and DualSense"))
-                                     : ws_move_ ? (c == WiiRemote ? tr("Remote, the Move")
-                                                 : ws_nav_      ? tr("Remote + Nunchuk, Move and Navigation")
-                                                                : tr("Remote + Nunchuk, Move and DualSense"))
-                                     : c == WiiRemote          ? tr("Remote, one DualSense")
-                                     : c == WiiTwoControllers  ? tr("Remote + Nunchuk, two DualSense")
-                                                               : tr("Remote + Nunchuk, one DualSense");
-            g.text_mid(Font::SemiBold, ts(18), 1830, 158, kLavender, Align::Right, trf("Playing as: {what}", {{"what", what}}));
-        }
-    }
-
-    const float pulse = 1.0f;
-    (void)pulse;
     if (ws_view_ == 0)
-    {
-        /* The three tiles, and All settings under them. */
-        const float top = kHubTop, th = 560, gap = 26;
-        const float tw = (1740 - 2 * gap) / 3.0f;
-        const bool pointing = points(c);
-        for (int i = 0; i < 3; ++i)
-        {
-            const float tx = 90 + float(i) * (tw + gap);
-            const int hit = int(ws_hits_.size());
-            ws_hits_.push_back({tx, top, tw, th, kHfTiles, i});
-            const bool hovered = ws_ptr_a_ > 0.5f && ws_hover_ == hit;
-            const bool focused = (focusing && ws_focus_ == kHfTiles && ws_front_ == i) || hovered;
-            g.panel(tx, top, tw, th, focused ? rgba(0x14307E, 0.88f) : rgba(0x0B1747, 0.62f), 0.8f, 30,
-                    focused ? kIcy : rgba(0x3D4F9E, 0.8f), focused ? 2.8f : 1.4f, focused ? 10.0f : 0.0f, 0.12f);
-            g.text_mid(Font::Bold, ts(18), tx + 34, top + 44, kLavender, Align::Left, std::to_string(i + 1), 1.5f);
-            const bool gc_buttons = i == 2 && c == WiiGameCube; /* (no motion to feel: its buttons) */
-            const bool phone = ws_phone_ && !other; /* 5.1: the phone's: connect, calibrate, feel */
-            const bool phone_on = phone && porpoise::phonepad::player_connected(0);
-            const std::string title = phone && i == 0 ? tr("Connect")
-                                      : i == 0       ? tr("Hold it")
-                                      : i == 1       ? tr("Calibrate")
-                                      : gc_buttons   ? tr("Buttons")
-                                                     : tr("Feel");
-            g.text_mid(Font::Bold, ts(38), tx + 34, top + 88, kWhite, Align::Left, title);
-            const float px = tx + 30, py = top + 128, pw = tw - 60, ph = th - 128 - 84;
-            if (phone)
-            {
-                static const char *const kPhoneSmooth[5] = {"Quickest", "Quick", "Balanced", "Steady", "Steadiest"};
-                std::string foot;
-                bool good = phone_on;
-                if (i == 0)
-                {
-                    const std::string url = phone_url();
-                    const float qs = std::min(ph - 10, 300.0f);
-                    if (Texture *code = url.empty() ? nullptr : report_qr(g, url))
-                        g.image(code, px + (pw - qs) * 0.5f, py + (ph - qs) * 0.5f, qs, qs, kWhite, 14);
-                    foot = phone_on ? tr("Phone connected") : url.empty() ? tr("Connect the PS5 to Wi-Fi") : tr("Scan with your phone's camera");
-                }
-                else if (i == 1)
-                {
-                    ctl_scene(kHcCal, px, py, pw, ph, 1.0f, true);
-                    foot = phone_on ? tr("On the phone: Set Up Pointing") : tr("Connect your phone first");
-                }
-                else
-                {
-                    g.text_mid(Font::Bold, ts(32), px, py + ph - 40, kWhite, Align::Left,
-                               tr(kPhoneSmooth[std::clamp(porpoise::phonepad::smoothing(), 0, 4)]));
-                    g.text_mid(Font::Regular, ts(18), px, py + ph - 4, kLavender, Align::Left, tr("pointer steadiness"));
-                    ctl_scene(kHcMotion, px, py + 20, pw, ph - 110, 1.0f, true);
-                    foot = tr("Select to change");
-                    good = true;
-                }
-                const Color ink = i == 2 ? kSoft : good ? rgba(0x8FF0BD) : rgba(0xFFC85C);
-                g.panel(tx + 36, top + th - 50, 12, 12, ink, 1, 6);
-                g.text_mid(Font::SemiBold, ts(21), tx + 58, top + th - 44, ink, Align::Left,
-                           fit(g, Font::SemiBold, ts(21), foot, tw - 100));
-                continue;
-            }
-            if (gc_buttons)
-                draw_diagram(kDiaDualSense, {}, px, py, pw, ph, 1.0f);
-            else if (i == 2)
-            {
-                /* Feel: the swing as it comes, and how steady the pointer is, big. */
-                ctl_scene(kHcMotion, px, py + 20, pw, ph - 110, 1.0f, true);
-                g.text_mid(Font::Bold, ts(32), px, py + ph - 40, kWhite, Align::Left, tr(kSteadyNames[feel_of(t.wii_smooth)]));
-                g.text_mid(Font::Regular, ts(18), px, py + ph - 4, kLavender, Align::Left, tr("pointer steadiness"));
-            }
-            else
-                ctl_scene(i == 0 ? kHcHold : kHcCal, px, py, pw, ph, 1.0f, true);
-            /* What it's at now. */
-            std::string foot;
-            Color ink = kSoft;
-            const Motion m = porpoise::pad::snapshot(0).motion;
-            if (i == 0)
-            {
-                if (move)
-                {
-                    const bool on = porpoise::move::status().connected;
-                    foot = on ? tr("The Move is on") : tr("Turn the Move on");
-                    ink = on ? rgba(0x8FF0BD) : rgba(0xFFC85C);
-                }
-                else
-                {
-                    foot = m.valid ? tr("Porpoise sees it held right") : tr("Pick up the controller");
-                    ink = m.valid ? rgba(0x8FF0BD) : rgba(0xFFC85C);
-                }
-            }
-            else if (i == 1)
-            {
-                const bool done = t.wii_speed == 0 && t.wii_screen_x > 0;
-                foot = c == WiiGameCube ? tr("Nothing to calibrate")
-                       : !pointing     ? tr("Level it, then play")
-                       : done          ? tr("Five points done")
-                                       : tr("Not done yet: about 30 seconds");
-                ink = done || !pointing ? rgba(0x8FF0BD) : rgba(0xFFC85C);
-            }
-            else if (gc_buttons)
-            {
-                foot = tr("The GameCube controller's layout");
-                ink = kSoft;
-            }
-            else
-            {
-                foot = move ? tr("Swing strength") + " " + std::to_string(t.wii_swing) + "%"
-                            : tr("Flick to shake") + " " + (t.wii_shake ? tr("on") : tr("off"));
-                ink = kSoft;
-            }
-            /* A dot in the line's color: green when it's set, amber when it wants doing. */
-            g.panel(tx + 36, top + th - 50, 12, 12, ink, 1, 6);
-            g.text_mid(Font::SemiBold, ts(21), tx + 58, top + th - 44, ink, Align::Left,
-                       fit(g, Font::SemiBold, ts(21), foot, tw - 100));
-        }
-        /* All settings. */
-        {
-            const float y = top + th + 22, h = 64;
-            const int hit = int(ws_hits_.size());
-            ws_hits_.push_back({90, y, 1740, h, kHfAll, 0});
-            const bool focused = (focusing && ws_focus_ == kHfAll) || (ws_ptr_a_ > 0.5f && ws_hover_ == hit);
-            g.panel(90, y, 1740, h, focused ? rgba(0x14307E, 0.88f) : rgba(0x0B1747, 0.55f), 0.8f, 32,
-                    focused ? kIcy : rgba(0x3D4F9E, 0.7f), focused ? 2.6f : 1.2f, focused ? 8.0f : 0.0f, 0.1f);
-            for (int k = 0; k < 3; ++k)
-                g.panel(124, y + 20 + float(k) * 10, 26, 4, focused ? kWhite : kSoft, 1, 2);
-            const float w = g.text_mid(Font::Bold, ts(24), 172, y + h * 0.5f, kWhite, Align::Left, tr("All settings"));
-            std::string list;
-            for (const HubSection &s : secs)
-                if (!s.locked)
-                    list += (list.empty() ? "" : "  \xC2\xB7  ") + s.name;
-            g.text_mid(Font::Regular, ts(19), 172 + w + 24, y + h * 0.5f, kLavender, Align::Left,
-                       fit(g, Font::Regular, ts(19), list, 1740 - w - 200));
-            g.glyph(Glyph::Arrow, 1796, y + h * 0.5f, 16, focused ? kWhite : kSoft, kPi * 0.5f);
-        }
-    }
+        draw_hub_front(time);
     else
     {
+        constexpr float hub_top = 160;
         /* The picture: the open section's (it cross-fades as sections change). */
         const int scene = ws_open_ == kHsButtons ? kHcButtons
                           : ws_open_ == kHsPointer ? kHcPointer
                           : ws_open_ == kHsBall    ? kHcBall
                           : ws_open_ == kHsMotion  ? kHcMotion
-                          : ws_open_ == kHsOther   ? kHcOther
-                          : ws_open_ == kHsSensor  ? kHcSensor
                                                    : kHcHold;
         const bool snap = ws_pic_ == -2;
         if (ws_pic_ == -2)
@@ -4846,11 +4795,11 @@ void App::draw_ctl_hub(double time)
         }
         const float k = settings_->reduced_motion ? 1.0f : float(std::clamp((time_ - ws_pic_at_) / 0.24, 0.0, 1.0));
         const float ease = k * k * (3 - 2 * k);
-        g.panel(kHubLeftX, kHubTop, kHubLeftW, kHubBottom - kHubTop, rgba(0x0A1236, 0.5f), 0.8f, 30, rgba(0x3D4F9E, 0.7f),
+        g.panel(kHubLeftX, hub_top, kHubLeftW, kHubBottom - hub_top, rgba(0x0A1236, 0.5f), 0.8f, 30, rgba(0x3D4F9E, 0.7f),
                 1.2f);
         if (ws_pic_was_ >= 0 && ease < 1)
-            ctl_scene(ws_pic_was_, kHubLeftX, kHubTop, kHubLeftW, kHubBottom - kHubTop, 1.0f - ease, false);
-        ctl_scene(ws_pic_, kHubLeftX, kHubTop, kHubLeftW, kHubBottom - kHubTop, ease, false);
+            ctl_scene(ws_pic_was_, kHubLeftX, hub_top, kHubLeftW, kHubBottom - hub_top, 1.0f - ease, false);
+        ctl_scene(ws_pic_, kHubLeftX, hub_top, kHubLeftW, kHubBottom - hub_top, ease, false);
 
         /* The sections: laid out first (for the scroll), then drawn. */
         struct Item
@@ -4873,9 +4822,7 @@ void App::draw_ctl_hub(double time)
                 for (const HubRow &r : s.rows)
                 {
                     float rh = kHubRowH;
-                    if (r.kind == kHkTiles)
-                        rh = 124;
-                    else if (r.kind == kHkText)
+                    if (r.kind == kHkText)
                         rh = 18 + 28 * float(wrap(g, Font::Regular, ts(19), r.value, kHubColW - 100, 4).size());
                     items.push_back({1, &s, &r, y, rh});
                     y += rh;
@@ -4885,7 +4832,7 @@ void App::draw_ctl_hub(double time)
             }
             y += kHubGap;
         }
-        const float area = kHubBottom - kHubTop, total = y - kHubGap;
+        const float area = kHubBottom - hub_top, total = y - kHubGap;
         /* Keep what's in focus (and its section's head) in view. */
         float want = ws_scroll_to_;
         for (const Item &it : items)
@@ -4937,7 +4884,6 @@ void App::draw_ctl_hub(double time)
                 break;
             case kHsBall:
                 in_true_color([&] {
-                    g.blob(icx, icy, 34, 34, rgba(ball_hex(), 0.5f * col.a));
                     g.panel(icx - 10, icy - 10, 20, 20, rgba(ball_hex(), col.a), 1, 10);
                 });
                 break;
@@ -4948,12 +4894,6 @@ void App::draw_ctl_hub(double time)
                     ctl_line(icx + p[i - 1][0], icy + p[i - 1][1], icx + p[i][0], icy + p[i][1], 2.4f, col);
                 break;
             }
-            case kHsOther: ctl_art(4, icx, icy, 40, col); break;
-            case kHsSensor:
-                g.panel(icx - 14, icy - 4, 28, 8, with_alpha(col, 0.0f), 0, 4, col, 2.0f);
-                g.panel(icx - 9, icy - 1.5f, 3, 3, col, 1, 1.5f);
-                g.panel(icx + 6, icy - 1.5f, 3, 3, col, 1, 1.5f);
-                break;
             default:
             {
                 /* A bookmark. */
@@ -5006,7 +4946,7 @@ void App::draw_ctl_hub(double time)
                 px += wd[i];
             }
         };
-        const float top = kHubTop;
+        const float top = hub_top;
         for (const Item &it : items)
         {
             const float iy = top + it.y - ws_scroll_;
@@ -5109,8 +5049,6 @@ void App::draw_ctl_hub(double time)
                                 sd * 0.5f + 7, with_alpha(focus ? kIcy : kCyan, a), 2.6f);
                     const Color col = rgba(porpoise::move::ball_rgb(i), a);
                     in_true_color([&] {
-                        if (chosen)
-                            g.blob(sx, cy, sd * 1.9f, sd * 1.9f, with_alpha(col, 0.45f * a));
                         g.panel(sx - sd * 0.5f, cy - sd * 0.5f, sd, sd, col, 1, sd * 0.5f,
                                 chosen ? rgba(0xFFFFFF, a) : rgba(0xFFFFFF, 0.25f * a), chosen ? 3.0f : 1.4f);
                     });
@@ -5143,18 +5081,6 @@ void App::draw_ctl_hub(double time)
                 }
                 break;
             }
-            case kHkTiles:
-            {
-                const float th = 104, gap = 12, tw = (w - 80 - gap * float(r.opts.size() - 1)) / float(r.opts.size());
-                for (int i = 0; i < int(r.opts.size()); ++i)
-                {
-                    const int idx = int(ws_hits_.size());
-                    tile(r.id, i, lx + float(i) * (tw + gap), iy + (it.h - th) * 0.5f, tw, th, r.opts[std::size_t(i)], "",
-                         r.icons[std::size_t(i)], i == r.cur, true, row_on && i == r.cur, a);
-                    (void)idx;
-                }
-                break;
-            }
             default: /* kHkText */
             {
                 float ty = iy + 22;
@@ -5169,7 +5095,7 @@ void App::draw_ctl_hub(double time)
         }
         /* More above or below: a soft edge says so. */
         if (ws_scroll_ > 8)
-            g.glyph(Glyph::Arrow, x + w * 0.5f, kHubTop - 12, 12, with_alpha(kSoft, 0.7f), 0);
+            g.glyph(Glyph::Arrow, x + w * 0.5f, hub_top - 12, 12, with_alpha(kSoft, 0.7f), 0);
         if (ws_scroll_ < std::max(0.0f, total - area) - 8)
             g.glyph(Glyph::Arrow, x + w * 0.5f, kHubBottom + 12, 12, with_alpha(kSoft, 0.7f), kPi);
     }
@@ -5196,8 +5122,8 @@ void App::draw_ctl_hub(double time)
     if (!ws_note_.empty() && time_ - ws_note_time_ < 3.5)
     {
         const float nw = g.measure(Font::SemiBold, ts(22), ws_note_) + 60;
-        g.panel(960 - nw * 0.5f, 910, nw, 52, rgba(0x0F1F63, 0.96f), 1, 26, rgba(0xFFC85C, 0.8f), 1.6f);
-        g.text_mid(Font::SemiBold, ts(22), 960, 936, rgba(0xFFD58A), Align::Center, ws_note_);
+        g.panel(960 - nw * 0.5f, 948, nw, 48, rgba(0x0F1F63, 0.98f), 1, 24, rgba(0xFFC85C, 0.8f), 1.6f);
+        g.text_mid(Font::SemiBold, ts(22), 960, 972, rgba(0xFFD58A), Align::Center, ws_note_);
     }
 }
 
@@ -5242,8 +5168,11 @@ void App::hub_player(int to)
     ws_player_dir_ = to > ws_player_ ? 1 : -1;
     ws_player_ = to;
     ws_player_at_ = time_;
-    ws_prow_ = 0;
+    ws_prow_ = ws_sw_ ? -1 : 0;
     ws_pcol_ = player_hold(ws_settings(), to);
+    ws_focus_ = ws_sw_ ? int(kHfPlayer) : int(kHfRemote);
+    ws_col_ = -1;
+    ws_view_ = 0;
     ws_note_.clear();
     sfx(Sound::MovingTab);
 }
@@ -5254,7 +5183,7 @@ void App::draw_hub_switcher(double time)
 {
     Gfx &g = *g_;
     constexpr float kW = 168, kH = 50, kGap = 10, kY = 66;
-    const float x0 = 1830 - 4 * kW - 3 * kGap;
+    const float x0 = 1824 - 4 * kW - 3 * kGap; /* (its track ends 6 further on: at 1830, as the cards below) */
     const float target = x0 + float(ws_player_) * (kW + kGap);
     const double dt = std::clamp(time - ws_pill_t_, 0.0, 0.1);
     ws_pill_t_ = time;
@@ -5262,7 +5191,8 @@ void App::draw_hub_switcher(double time)
     /* The track, then the highlight under the names. */
     g.panel(x0 - 6, kY - kH * 0.5f - 6, 4 * kW + 3 * kGap + 12, kH + 12, rgba(0x0B1747, 0.55f), 0.8f,
             (kH + 12) * 0.5f, rgba(0x3D4F9E, 0.55f), 1.2f);
-    g.panel(ws_pill_x_, kY - kH * 0.5f, kW, kH, rgba(0x1D45B8, 0.95f), 0.8f, kH * 0.5f, kIcy, 2.0f, 6.0f, 0.12f);
+    g.panel(ws_pill_x_, kY - kH * 0.5f, kW, kH, rgba(0x1D45B8, 0.95f), 0.8f, kH * 0.5f,
+            ws_sw_ ? kIcy : rgba(0x6F8FF0), ws_sw_ ? 3.4f : 1.4f, 0.0f, 0.12f);
     for (int p = 0; p < porpoise::pad::kMaxPlayers; ++p)
     {
         const float x = x0 + float(p) * (kW + kGap);
@@ -5277,10 +5207,7 @@ void App::draw_hub_switcher(double time)
         const float dx = x + 30, r = 7;
         in_true_color([&] {
             if (here)
-            {
-                g.blob(dx, kY, r * 5, r * 5, with_alpha(col, 0.45f));
                 g.panel(dx - r, kY - r, 2 * r, 2 * r, col, 1, r);
-            }
             else
                 g.panel(dx - r, kY - r, 2 * r, 2 * r, rgba(0x000000, 0.0f), 1, r, with_alpha(col, 0.85f), 2.0f);
         });
@@ -5314,7 +5241,7 @@ void App::draw_hub_player(double time)
                    tr("Player 2's DualSense is Player 1's Nunchuk"));
         g.text_mid(Font::Regular, ts(22), cx, top + 244, with_alpha(kLavender, a), Align::Center,
                    fit(g, Font::Regular, ts(22),
-                       tr("Player 1 plays with two DualSense. Pick another second controller for Player 1 to give "
+                       tr("Player 1 plays with Two DualSense. Pick something else under Plays As for Player 1 to give "
                           "Player 2 their own."),
                        w - 80));
         draw_prompts({{kKeyL1R1, "Player"}, {Glyph::Circle, ws_in_game_ ? "Close" : "Done"}}, {}, "");
@@ -5326,56 +5253,6 @@ void App::draw_hub_player(double time)
     const bool move = hold != HoldDualSense;
     const WiiConfig shown = porpoise::pad::for_player(ws_eff_.wii_config(false), p);
 
-    /* A tile: one or two controller pictures and a name; dimmed when it can't be
-     * picked now. */
-    auto tile = [&](int row, int i, float tx, float top, float tw, float th, const std::string &label,
-                    std::initializer_list<int> icons, bool on, bool ok) {
-        tx += dx;
-        const int hit = int(ws_hits_.size());
-        ws_hits_.push_back({tx, top, tw, th, row, ok ? i : -1});
-        const bool hovered = ws_ptr_a_ > 0.5f && ws_hover_ == hit && ok;
-        const bool focused = focusing && ws_prow_ == (row == kHfPHold ? 0 : 1) && ws_pcol_ == i && ok;
-        const float ta = (ok ? 1.0f : 0.38f) * a;
-        const Color fill = on ? rgba(0x1D45B8, 0.92f) : hovered ? rgba(0x14307E, 0.9f) : rgba(0x0B1747, 0.70f);
-        const Color rim = focused || hovered ? kIcy : on ? rgba(0x6F8FF0) : rgba(0x3D4F9E, 0.8f);
-        g.panel(tx, top, tw, th, with_alpha(fill, fill.a * ta), 0.8f, 22, with_alpha(rim, rim.a * ta),
-                focused || hovered ? 2.8f : 1.4f, focused ? 8.0f : 0.0f, 0.12f);
-        const Color ink = with_alpha(on || hovered || focused ? kWhite : kSoft, ta);
-        const float icy = top + th * 0.40f, size = std::min(th * 0.58f, tw * 0.5f);
-        const int n = int(icons.size());
-        int k = 0;
-        for (const int icon : icons)
-        {
-            const float ix = tx + tw * 0.5f + (n == 2 ? (k == 0 ? -size * 0.42f : size * 0.42f) : 0.0f);
-            if (icon == 13)
-            {
-                /* The Remote held sideways: its picture turned a quarter. */
-                const float hs = size * 0.5f;
-                const Corner q[4] = {{ix - hs, icy + hs, 1}, {ix - hs, icy - hs, 1}, {ix + hs, icy - hs, 1},
-                                     {ix + hs, icy + hs, 1}};
-                const float uv[4] = {3.0f / 10.0f, 0.0f, 4.0f / 10.0f, 1.0f};
-                if (gl_ctl_)
-                    g.quad3d(gl_ctl_, q, size, size, g.toned() ? g.tone(ink) : ink, 0.01f, false, false, uv);
-            }
-            else if (icon == -2)
-            {
-                /* "Same as Player 1": player 1's color, numbered. */
-                const float r = size * 0.30f;
-                const Color c1 = with_alpha(rgba(player_hex(0)), ta);
-                in_true_color([&] { g.panel(ix - r, icy - r, 2 * r, 2 * r, with_alpha(c1, 0.22f * ta), 1, r, c1, 2.4f); });
-                g.text_mid(Font::Bold, ts(26), ix, icy, ink, Align::Center, "P1");
-            }
-            else
-            {
-                ctl_art(icon, ix, icy, size, ink);
-                if (icon == 2)
-                    draw_move_ball(ix, icy, size, ta);
-            }
-            ++k;
-        }
-        g.text_mid(Font::SemiBold, ts(20), tx + tw * 0.5f, top + th * 0.82f, ink, Align::Center,
-                   fit(g, Font::SemiBold, ts(20), label, tw - 20));
-    };
     auto heading = [&](float y, const std::string &name, const std::string &hint, bool on) {
         const float w = g.text_mid(Font::Bold, ts(22), 90 + dx, y, with_alpha(on ? kWhite : kSoft, a), Align::Left, name);
         g.text_mid(Font::Regular, ts(18), 90 + dx + w + 12, y, with_alpha(kLavender, 0.9f * a), Align::Left, hint);
@@ -5385,35 +5262,33 @@ void App::draw_hub_player(double time)
     {
         constexpr float top = 180, th = 118, gap = 16;
         const float tw = (1740 - 3 * gap) / 4.0f;
-        heading(158, tr("What they hold"), trf("{who}'s controller", {{"who", pname}}), focusing && ws_prow_ == 0);
+        heading(158, tr("Controller"), trf("What {who} is holding", {{"who", pname}}), focusing && ws_prow_ == 0);
         const int icons[4][2] = {{0, -1}, {2, -1}, {2, 9}, {2, 0}};
         for (int i = 0; i < 4; ++i)
         {
             const float tx = 90 + float(i) * (tw + gap);
-            if (icons[i][1] < 0)
-                tile(kHfPHold, i, tx, top, tw, th, tr(kHoldNames[i]), {icons[i][0]}, hold == i, true);
-            else
-                tile(kHfPHold, i, tx, top, tw, th, tr(kHoldNames[i]), {icons[i][0], icons[i][1]}, hold == i, true);
+            hub_tile(kHfPHold, i, tx + dx, top, tw, th, tr(kHoldNames[i]), icons[i][0], icons[i][1] < 0 ? kNoArt : icons[i][1],
+                     hold == i, true, focusing && ws_prow_ == 0 && ws_pcol_ == i, a);
         }
     }
     /* What it plays as: the DualSense's choice; a Move is always the Remote. */
     {
         constexpr float top = 352, th = 118, gap = 16;
         const float tw = (1740 - 5 * gap) / 6.0f;
-        heading(330, tr("Plays as"),
+        heading(330, tr("Plays As"),
                 move ? tr("A Move is the Wii Remote, with the Nunchuk when it has a second controller")
                      : trf("in Wii games ({what} now)", {{"what", tr(wii_controller_name(shown.controller))}}),
                 focusing && ws_prow_ == 1);
-        const int icon[6] = {-2, 3, 3, 13, 4, 5};
+        const int icon[6] = {-2, 3, 3, 13, 4, 5}, second[6] = {kNoArt, 11, kNoArt, kNoArt, kNoArt, kNoArt};
         const int cur = move ? (hold == HoldMove ? 2 : 1) : as_tile(as);
         for (int i = 0; i < 6; ++i)
-            tile(kHfPAs, i, 90 + float(i) * (tw + gap), top, tw, th, tr(kAsNames[i]), {icon[i]}, i == cur,
-                 !move || i == cur);
+            hub_tile(kHfPAs, i, 90 + float(i) * (tw + gap) + dx, top, tw, th, tr(kAsNames[i]), icon[i], second[i], i == cur,
+                     !move || i == cur, focusing && ws_prow_ == 1 && ws_pcol_ == i, a);
     }
 
     /* Whether it's here, and how to connect it: two cards side by side. */
     {
-        constexpr float top = 512, h = 404, gap = 26;
+        constexpr float top = 512, h = 420, gap = 26;
         const float w = (1740 - gap) / 2.0f, lx = 90 + dx, rx = 90 + w + gap + dx;
         const int link = porpoise::pad::move_link(p), nav = porpoise::pad::nav_link(p);
         const bool pad_here = porpoise::pad::connected(p);
@@ -5429,7 +5304,6 @@ void App::draw_hub_player(double time)
         {
             const float bx = lx + 84, by = top + 86, r = 44;
             in_true_color([&] {
-                g.blob(bx, by, r * 3.2f, r * 3.2f, with_alpha(pc, (ready ? 0.42f : 0.18f) * a));
                 g.panel(bx - r, by - r, 2 * r, 2 * r, with_alpha(pc, (ready ? 0.95f : 0.30f) * a), 1, r,
                         with_alpha(pc, a), 2.5f);
             });
@@ -5477,7 +5351,7 @@ void App::draw_hub_player(double time)
         }
         /* Right: how to connect it. */
         {
-            g.text_mid(Font::Bold, ts(28), rx + 40, top + 56, with_alpha(kWhite, a), Align::Left, tr("How to connect"));
+            g.text_mid(Font::Bold, ts(28), rx + 40, top + 56, with_alpha(kWhite, a), Align::Left, tr("How to Connect"));
             std::vector<std::string> steps;
             const std::string color = tr(kLightValues[std::size_t(std::clamp(
                 p == 1 ? settings_->light_2 : p == 2 ? settings_->light_3 : settings_->light_4, 0,
@@ -5537,8 +5411,8 @@ void App::draw_hub_player(double time)
     if (!ws_note_.empty() && time_ - ws_note_time_ < 3.5)
     {
         const float nw = g.measure(Font::SemiBold, ts(22), ws_note_) + 60;
-        g.panel(960 - nw * 0.5f, 910, nw, 52, rgba(0x0F1F63, 0.96f), 1, 26, rgba(0xFFC85C, 0.8f), 1.6f);
-        g.text_mid(Font::SemiBold, ts(22), 960, 936, rgba(0xFFD58A), Align::Center, ws_note_);
+        g.panel(960 - nw * 0.5f, 948, nw, 48, rgba(0x0F1F63, 0.98f), 1, 24, rgba(0xFFC85C, 0.8f), 1.6f);
+        g.text_mid(Font::SemiBold, ts(22), 960, 972, rgba(0xFFD58A), Align::Center, ws_note_);
     }
 }
 
@@ -5580,43 +5454,45 @@ App::Action App::update_hub_player(bool up, bool down, bool left, bool right, bo
         ws_prow_ = 0;
         ws_pcol_ = hold;
     }
-    if (up && ws_prow_ > 0)
-    {
-        ws_prow_ = 0;
-        ws_pcol_ = hold;
+    ws_sw_ = ws_prow_ < 0;
+    auto enter = [&](int to_row) {
+        ws_prow_ = to_row;
+        ws_sw_ = to_row < 0;
+        ws_pcol_ = to_row <= 0 ? hold : as_tile(player_as(t, p));
         sfx(Sound::MenuScroll);
-    }
+    };
+    if (up && ws_prow_ >= 0)
+        enter(ws_prow_ - 1);
     else if (down && ws_prow_ + 1 < rows)
-    {
-        ws_prow_ = 1;
-        ws_pcol_ = as_tile(player_as(t, p));
-        sfx(Sound::MenuScroll);
-    }
+        enter(ws_prow_ + 1);
     const int dir = left ? -1 : right ? 1 : 0;
     if (dir && !(up || down))
     {
-        const int count = ws_prow_ == 0 ? 4 : 6;
-        const int to = std::clamp(ws_pcol_ + dir, 0, count - 1);
+        if (ws_prow_ < 0)
+        {
+            hub_player(ws_player_ + dir);
+            return Action::None;
+        }
+        const int to = std::clamp(ws_pcol_ + dir, 0, (ws_prow_ == 0 ? 4 : 6) - 1);
         if (to != ws_pcol_)
         {
-            ws_pcol_ = to;
-            choose(ws_prow_, to); /* (as player 1's cards: moving picks) */
+            ws_pcol_ = to; /* (Cross picks it, as on player 1's page) */
+            sfx(Sound::MenuScroll);
         }
     }
     if (cross)
     {
-        if (ws_pointing_)
+        if (ws_pointing_ && hover && hover->row == kHfPAs && hover->choice < 0)
         {
-            if (hover && (hover->row == kHfPHold || hover->row == kHfPAs) && hover->choice >= 0)
-                choose(hover->row == kHfPHold ? 0 : 1, hover->choice);
-            else if (hover && hover->row == kHfPAs)
-            {
-                ws_note_ = tr("A Move plays as the Wii Remote. Pick DualSense to choose another Wii controller.");
-                ws_note_time_ = time_;
-            }
+            ws_note_ = tr("A Move plays as the Wii Remote. Pick DualSense to choose another Wii controller.");
+            ws_note_time_ = time_;
         }
-        else
+        else if (ws_pointing_ && hover && (hover->row == kHfPHold || hover->row == kHfPAs))
+            choose(hover->row == kHfPHold ? 0 : 1, hover->choice);
+        else if (ws_prow_ >= 0)
             choose(ws_prow_, ws_pcol_);
+        else
+            enter(0);
     }
     return Action::None;
 }

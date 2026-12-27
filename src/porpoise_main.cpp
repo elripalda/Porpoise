@@ -46,6 +46,7 @@
 #include "porpoise_bios.hpp"
 #include "porpoise_sfx.hpp"
 #include "porpoise_borders.hpp"
+#include "porpoise_mods.hpp"
 #include "porpoise_atomic.hpp"
 #include "porpoise_forwarders.hpp"
 #include "porpoise_core.hpp"
@@ -57,6 +58,10 @@
 #include "porpoise_speaker.hpp"
 #include "porpoise_banner.hpp"
 #include "porpoise_covers.hpp"
+#include "porpoise_http.hpp"
+#include "porpoise_online.hpp"
+#include "porpoise_racat.hpp"
+#include "porpoise_sgdb.hpp"
 #include "porpoise_jailbreak.hpp"
 #include "porpoise_framegen.hpp"
 #include "porpoise_pacer.hpp"
@@ -341,6 +346,7 @@ void choose_data_dir()
         g_sandboxed = true;
     mkdir(g_data.c_str(), 0777);
     mkdir((g_data + "/covers").c_str(), 0777);
+    mkdir((g_data + "/mods").c_str(), 0777);
     mkdir((g_data + "/games").c_str(), 0777);
     mkdir((g_data + "/saves").c_str(), 0777);
     mkdir((g_data + "/bios").c_str(), 0777); /* the player's own GameCube BIOS, if they have one */
@@ -453,6 +459,7 @@ void close_usb()
     porpoise::pad::close();
     ps5::memory::finish();
     std::fflush(nullptr);
+    porpoise::disk::settle();
     const int result = sceSystemServiceLoadExec("exit", nullptr);
     ps5::debug::mark_value("main: LoadExec result", result);
     for (;;)
@@ -470,6 +477,7 @@ void close_usb()
     porpoise::pad::close();
     ps5::memory::finish();
     std::fflush(nullptr);
+    porpoise::disk::settle();
     const int result = sceSystemServiceLoadExec(PORPOISE_APP "/eboot.bin", nullptr);
     ps5::debug::mark_value("main: LoadExec (restart) result", result);
     if (result < 0)
@@ -1199,6 +1207,9 @@ void start_library()
         rescan_library(true);
 }
 
+double g_fg_hint_from = -1;       /* Frame Generation on: when to look whether it can run, or -1 */
+std::string g_fg_hint;            /* what it needs, once looked at */
+
 /* 3.1: frame generation (beta) for the game being played: the switches are
  * the game's; how it is tuned only with developer options on. */
 void apply_frame_gen()
@@ -1208,7 +1219,6 @@ void apply_frame_gen()
     c.steady30 = g_play.fg_steady30;
     if (g_settings.developer)
     {
-        c.multiplier = 2 + std::clamp(g_settings.fg_multiplier, 0, 2);
         c.pacing = g_settings.fg_pacing;
         c.safety_net = g_settings.fg_safety;
         c.debug_view = g_settings.fg_debug_view;
@@ -1216,6 +1226,7 @@ void apply_frame_gen()
     }
     /* 5.0: the player's own settings (Settings > Video), not developer options. */
     c.flow = g_settings.fg_flow;
+    c.multiplier = 2 + std::clamp(g_settings.fg_multiplier, 0, 2); /* 5.5: the player's too */
     /* Auto on a PS5 Pro: Best at every size (its GPU has the room at 4K too). */
     if (c.flow == 0 && (g_settings.ps5_model == 2 || (g_settings.ps5_model == 0 && porpoise::console::is_pro())))
         c.flow = 1;
@@ -1309,6 +1320,16 @@ void apply_settings()
     porpoise::sound::set_music(g_settings.menu_music, g_settings.music_volume / 10.0f);
     porpoise::sound::set_effects(g_settings.menu_sounds, g_settings.sounds_volume / 10.0f);
     apply_sound_set(g_settings.sound_set);
+#ifndef PORPOISE_DESKTOP
+    {
+        /* An achievement's sound: a change to one Porpoise plays lets it be heard as it's chosen. */
+        static int ra_sound = -1;
+        porpoise::ra::set_sound(g_settings.ra_sound);
+        if (ra_sound >= 0 && ra_sound != g_settings.ra_sound && (g_settings.ra_sound == 1 || g_settings.ra_sound == 2))
+            porpoise::ra::play_cue(porpoise::sfx::CueUnlock);
+        ra_sound = g_settings.ra_sound;
+    }
+#endif
     porpoise::pad::set_mapping(g_settings.mapping());
     porpoise::pad::set_rumble_enabled(g_settings.rumble);
     porpoise::pad::set_fast_forward_buttons(g_settings.ff_buttons);
@@ -1329,8 +1350,13 @@ void apply_settings()
          * display opens, before the settings are loaded. */
         static const char *const kHeights[] = {"0", "1080", "1440", "2160"}; /* 0: match the console */
         const char *want = kHeights[std::clamp(g_settings.output_res, 0, 3)];
+        static int written = -1; /* (the file is looked at once, and when the setting changes) */
+        const bool look = written != g_settings.output_res;
+        written = g_settings.output_res;
         char have[8] = {0};
-        if (std::FILE *f = std::fopen(PORPOISE_APP "/porpoise/output.txt", "r"))
+        if (!look)
+            std::strcpy(have, want);
+        else if (std::FILE *f = std::fopen(PORPOISE_APP "/porpoise/output.txt", "r"))
         {
             if (!std::fgets(have, sizeof have, f))
                 have[0] = 0;
@@ -1351,14 +1377,20 @@ void apply_settings()
          * console's VRR off for Porpoise (0x80040, as before); VRR keeps it
          * on and still allows 120 Hz (0x40040, as VRR games declare). */
         const bool vrr = g_settings.refresh_mode == 1;
-        if (std::FILE *f = std::fopen(PORPOISE_APP "/porpoise/refresh.txt", "w"))
+        /* (once, then when it changes: this runs for every setting changed in the menus) */
+        static int declared = -1;
+        const bool declare = declared != int(vrr);
+        declared = int(vrr);
+        if (!declare)
+            ;
+        else if (std::FILE *f = std::fopen(PORPOISE_APP "/porpoise/refresh.txt", "w"))
         {
             std::fputs(vrr ? "vrr" : "fixed", f);
             std::fclose(f);
         }
         const std::string param = PORPOISE_APP "/sce_sys/param.json";
         std::string text;
-        if (std::FILE *f = std::fopen(param.c_str(), "rb"))
+        if (std::FILE *f = declare ? std::fopen(param.c_str(), "rb") : nullptr)
         {
             char buf[4096];
             std::size_t n;
@@ -1406,6 +1438,19 @@ void apply_settings()
 
 /* ---- the launch, as seen by the core host -------------------------------------------- */
 
+/* The menus' own connection (porpoise_online): one at a time with the covers, the sign-in and the game's. */
+struct MenuWeb final : porpoise::online::Web
+{
+    porpoise::http::Session http{"porpoise-menu", porpoise::ra::user_agent()};
+    bool open() override { return http.init(); }
+    int request(const std::string &url, const std::string *form, const std::string &bearer, std::vector<std::uint8_t> &out,
+                std::size_t limit) override
+    {
+        const std::vector<std::pair<std::string, std::string>> headers = {{"Authorization", "Bearer " + bearer}};
+        return http.request(url, form, out, limit, bearer.empty() ? nullptr : &headers);
+    }
+};
+
 /* A long step with a measure while the core loads (Wii System Update). */
 void launch_progress(const char *text, unsigned done, unsigned total, void *)
 {
@@ -1415,6 +1460,17 @@ void launch_progress(const char *text, unsigned done, unsigned total, void *)
     {
         g_app.set_launch_status(porpoise::ui::tr(text), -1.0f);
         /* The screen's own motion goes on with the clock (no frames count it here). */
+        static long long last = 0;
+        const long long now = now_ns();
+        if (last && now > last)
+            g_time += std::min(0.1, double(now - last) / 1e9);
+        last = now;
+    }
+    else if (std::strcmp(text, "Preparing graphics") == 0)
+    {
+        /* Hundreds of small steps: how far, in percent. The first time a game starts; they're kept. */
+        g_app.set_launch_status(porpoise::ui::tr(text) + "  " + std::to_string(done * 100u / total) + "%",
+                                float(done) / float(total));
         static long long last = 0;
         const long long now = now_ns();
         if (last && now > last)
@@ -1542,6 +1598,17 @@ void list_other_discs()
                      });
 }
 
+/* A pop-up opened with the PS button: back in the game, the menu comes up on what it was about. */
+bool g_menu_from_popup = false;
+std::string g_menu_popup_title;
+bool menu_wanted(void *)
+{
+#ifndef PORPOISE_DESKTOP
+    g_menu_from_popup = porpoise::ra::popup_opened(porpoise::pad::system_has_it(), g_menu_popup_title);
+#endif
+    return g_menu_from_popup;
+}
+
 void menu_opened(void *)
 {
     g_menu_open = true;
@@ -1568,6 +1635,9 @@ void menu_opened(void *)
     }
     g_app.set_menu_discs(std::move(numbers), current, std::move(titles));
     g_app.open_game_menu(g_playing, &g_play);
+    if (g_menu_from_popup)
+        g_app.menu_show_achievement(g_menu_popup_title);
+    g_menu_from_popup = false;
 }
 
 void poll_shots(const porpoise::pad::State *pad); /* below */
@@ -1583,7 +1653,8 @@ int menu_paused(void *)
     in.stick_x = pad.left_x / 32768.0f;
     in.stick_y = pad.left_y / 32768.0f;
     g_app.set_sound_pulled(porpoise::audio::pulling());
-    const int answer = g_app.update_game_menu(in, 1.0 / 60.0);
+    static porpoise::pacer::StepClock clock;
+    const int answer = g_app.update_game_menu(in, clock.step(porpoise::pacer::menu_hz()));
     /* Applied settings take effect right away, each in turn. */
     for (std::string key = g_app.take_menu_change(); !key.empty(); key = g_app.take_menu_change())
     {
@@ -1649,7 +1720,11 @@ int menu_paused(void *)
     else if (key == "border" || key == "fps_overlay" || key == "fps_position" || key == "motion_readout")
         ; /* drawn by launch_frame */
     else if (key == "frame_gen" || key == "fg_steady30")
+    {
         apply_frame_gen();
+        g_fg_hint.clear();
+        g_fg_hint_from = key == "frame_gen" && g_play.frame_gen ? g_time + 1.5 : -1; /* (whether it can run) */
+    }
     else if (key.rfind("wii_", 0) == 0)
     {
         /* The Wii Remote: the pad and the core's ports; the pointer's source
@@ -1730,8 +1805,6 @@ int menu_paused(void *)
  * and a short "centered" each time it is. */
 double g_wii_hint_from = -1;      /* g_time the game started, or -1 */
 double g_arcade_hint_from = -1;   /* a Triforce game's: when its controls are shown, or -1 */
-double g_fg_hint_from = -1;       /* Frame Generation on: when to look whether it can run, or -1 */
-std::string g_fg_hint;            /* what it needs, once looked at */
 unsigned g_wii_centrings = 0;
 double g_wii_centred_at = -100;
 
@@ -2397,13 +2470,16 @@ void draw_texture_note()
 
 /* Quick save buttons (touch pad + L1 / L2): a short note over the game. */
 std::string g_quick_note;
-double g_quick_note_from = -100;
+double g_quick_note_from = -100, g_quick_note_for = 2.5;
 
 void quick_note(const std::string &text)
 {
     g_quick_note = text;
     g_quick_note_from = g_time;
+    g_quick_note_for = 2.5;
 }
+
+bool g_resume_dropped = false; /* 5.5: the quick resume point was set aside as the game started */
 
 /* Touch pad + L1: the game's state into its quick slot (written in the
  * background, as the menu's saves are); touch pad + L2: that slot back. Here,
@@ -2483,9 +2559,9 @@ void draw_quick_note()
 {
     using namespace porpoise::ui;
     const double age = g_time - g_quick_note_from;
-    if (age > 2.5 || g_quick_note.empty())
+    if (age > g_quick_note_for || g_quick_note.empty())
         return;
-    const float a = float(std::min(1.0, std::min(age / 0.2, (2.5 - age) / 0.4)));
+    const float a = float(std::min(1.0, std::min(age / 0.2, (g_quick_note_for - age) / 0.4)));
     const float w = g_gfx.measure(Font::Bold, 28, g_quick_note) + 60;
     g_gfx.panel(40, 1080 - 40 - 56, w, 56, rgba(0x0A1236, 0.82f * a), 0.9f * a, 16, rgba(0x6BE3A8, 0.9f * a), 1.6f);
     g_gfx.text_mid(Font::Bold, 28, 70, 1080 - 40 - 28, rgba(0xF4F7FF, a), Align::Left, g_quick_note);
@@ -2506,6 +2582,7 @@ void draw_game_toast()
         if (!porpoise::ra::take_game_toast(g_toast))
             return;
         g_toast_from = g_time;
+        porpoise::ra::play_cue(g_toast.cue);
     }
     const double age = g_time - g_toast_from;
     const float in = float(std::min(1.0, age / 0.35)), out = float(std::min(1.0, std::max(0.0, (6.0 - age) / 0.5)));
@@ -2602,7 +2679,13 @@ void launch_frame(bool core_frame, double fps, void *)
         g_any_marker.clear();
     }
     porpoise::ra::pump(); /* the game's achievements list and badges, after an unlock */
-    g_time += 1.0 / 60.0;
+    {
+        /* Real time, not a sixtieth a frame: a 50 Hz game's or a slow one's notices ran late. */
+        static long long last = 0;
+        const long long now = now_ns();
+        g_time += last && now > last && now - last < 250'000'000LL ? double(now - last) / 1e9 : 1.0 / 60.0;
+        last = now;
+    }
     if (!g_gfx.ready())
         return;
     begin_ui_frame(core_frame ? 0.0f : 0.6f);
@@ -2635,6 +2718,11 @@ void launch_frame(bool core_frame, double fps, void *)
         }
         quick_states(pad);
         poll_shots(&pad);
+        if (porpoise::core::take_start_state_failed() || std::exchange(g_resume_dropped, false))
+        {
+            quick_note(porpoise::ui::tr("Couldn't pick up where you left off, so the game started from the beginning"));
+            g_quick_note_for = 6.0;
+        }
     }
     draw_border();
     if ((g_app.menu_fast_forward() > 1 || porpoise::core::fast_forward() > 1) && !g_menu_open)
@@ -2811,11 +2899,13 @@ void keep_cores(bool on)
     {
         setenv("PORPOISE_CPU_THREAD_CPUS", "400", 1);   /* processor 10 */
         setenv("PORPOISE_VIDEO_THREAD_CPUS", "100", 1); /* processor 8, once the game runs */
+        setenv("PORPOISE_PREPARE_CPUS", "1fff", 1);     /* all of them, for the shaders built before that */
     }
     else
     {
         unsetenv("PORPOISE_CPU_THREAD_CPUS");
         unsetenv("PORPOISE_VIDEO_THREAD_CPUS");
+        unsetenv("PORPOISE_PREPARE_CPUS");
     }
     char line[96];
     std::snprintf(line, sizeof line, "main: emulator on its own cores %s (%d)", on ? "on" : "off", self);
@@ -2958,7 +3048,17 @@ int main(int argc, char **argv)
     choose_data_dir();
     mark_start("start: player data found, ms");
     porpoise::ui::set_header_cache(g_data + "/disc-cache.tsv");
+    struct stat settings_file;
+    const bool first_install = stat(g_settings_path.c_str(), &settings_file) != 0;
     g_settings.load(g_settings_path);
+    /* 5.5: a new install on a PS5 Pro starts a step sharper than on a PS5, with Dynamic
+     * Resolution under it for the games that ask more. Anyone's own settings stay theirs. */
+    if (first_install && porpoise::console::is_pro())
+    {
+        g_settings.resolution = 4;
+        g_settings.dynamic_res = true;
+        ps5::debug::mark("main: a new install on a PS5 Pro: 4x with Dynamic Resolution");
+    }
     g_settings.stay_sandboxed = g_stay_sandboxed; /* kept in /app0/porpoise, not settings.ini */
     /* The debug folder: the app's log from here, and a crash last time filed. */
     porpoise::debuglog::start(g_data, PORPOISE_APP "/trace.txt", g_settings.debug_logs);
@@ -3022,6 +3122,7 @@ int main(int argc, char **argv)
 
     start_library();
     porpoise::forwarders::repair(g_data);
+    porpoise::forwarders::show_own_logo(g_data); /* (and the tiles': one installed again has lost its) */
     ps5::debug::mark_value("main: games in the library", static_cast<long long>(g_library.games().size()));
     mark_start("start: library read, ms");
     /* 2.7: Revolution shows GameCube games too; its old Wii-only filter goes. */
@@ -3061,6 +3162,10 @@ int main(int argc, char **argv)
     });
 #ifndef PORPOISE_DESKTOP /* RetroAchievements is the PS5's for now */
     porpoise::ra::init(g_data);
+    /* 5.5: what the menus ask the internet for: a game's achievements before it's played, SteamGridDB's art. */
+    porpoise::online::set_web([]() -> std::unique_ptr<porpoise::online::Web> { return std::make_unique<MenuWeb>(); });
+    porpoise::racat::init(g_data, [](std::string &user, std::string &token) { return porpoise::ra::signed_in_as(user, token); });
+    porpoise::sgdb::init(g_data);
     g_app.set_ra(
         [] {
             const porpoise::ra::Account a = porpoise::ra::account();
@@ -3070,13 +3175,14 @@ int main(int argc, char **argv)
             s.user = a.user;
             s.points = a.points;
             s.message = a.message;
+            s.avatar = a.avatar;
             return s;
         },
         [](const std::string &user, const std::string &password) {
             porpoise::covers::stop(); /* one connection at a time: the sign-in goes first */
             return porpoise::ra::begin_login(user, password);
         },
-        [] { porpoise::ra::logout(); });
+        [] { porpoise::ra::logout(); }, [] { porpoise::ra::want_avatar(); });
     g_app.set_achievement_source([](const std::string &disc_id, bool live) {
         porpoise::ui::AchievementSet set;
         if (live)
@@ -3115,7 +3221,7 @@ int main(int argc, char **argv)
     if (porpoise::ui::look::kChannel != porpoise::ui::look::Channel::Release &&
         g_settings.testing_notice != porpoise::ui::look::kNoticeId)
         g_app.show_testing_notice(); /* after anything below */
-    if (g_settings.whats_new < 51)
+    if (g_settings.whats_new != 55) /* (above it: a test build that was called 5.5) */
         g_app.show_whats_new(); /* What's New in this release: once, after the testing notice */
     if (!g_jailbreak_closed.empty() && !g_sandboxed)
         porpoise::jailbreak::forget_closed(); /* /data is there without asking: nothing to choose */
@@ -3169,8 +3275,10 @@ int main(int argc, char **argv)
     /* The menus at the TV's own rate: 119.88 frames a second when Porpoise
      * outputs 120 Hz (the PS5 at 1440p or 4K on a 120 Hz TV, V-Sync on, no
      * VRR), for quicker, smoother menus; otherwise 60. Games keep their own. */
-    const double tv_hz = porpoise::pacer::measure_display();
-    const double hz = g_settings.vsync && tv_hz > 100.0 && tv_hz < 130.0 ? tv_hz : porpoise::vk::refresh_hz();
+    porpoise::pacer::measure_display();
+    double hz = porpoise::pacer::menu_hz();
+    porpoise::pacer::MenuWatch menu_watch;
+    porpoise::pacer::StepClock menu_clock;
     ps5::debug::mark_value("main: the menus' frames a second", int(hz + 0.5));
     g_pacer.start(hz, "launcher");
     porpoise::ui::Game *relaunch = nullptr; /* left to start afresh (in-game Apply) */
@@ -3200,7 +3308,7 @@ int main(int argc, char **argv)
             in.stick_y = pad.left_y / 32768.0f;
             in.right_x = pad.right_x / 32768.0f;
             in.right_y = pad.right_y / 32768.0f;
-            const double dt = 1.0 / hz;
+            const double dt = menu_clock.step(hz);
             g_time += dt;
             std::string cover_id;
             while (porpoise::covers::take_ready(cover_id))
@@ -3424,13 +3532,41 @@ int main(int argc, char **argv)
             if (++menu_frames == int(hz * 5))
                 porpoise::jailbreak::survived();
             porpoise::sound::pump();
+            const double work_ms = (now_ns() - frame_now) / 1e6; /* (the wait for the TV isn't in it) */
             g_pacer.frame_done();
+            {
+                const bool late = g_pacer.take_misses() > 0;
+                if (hz > 100.0 && menu_watch.note(late, g_gfx.loading() || g_curtain > 0.0f || g_app.boot_on()))
+                {
+                    hz = porpoise::pacer::halve_menus();
+                    g_pacer.start(hz, "launcher");
+                }
+                /* How the menus ran, for a player's log: a line a minute, only when frames came late. */
+                static int seen = 0, missed = 0;
+                static double worst_ms = 0;
+                ++seen;
+                missed += late ? 1 : 0;
+                worst_ms = std::max(worst_ms, work_ms);
+                if (seen >= int(hz * 60))
+                {
+                    if (missed > 0)
+                    {
+                        char line[160];
+                        std::snprintf(line, sizeof line, "menus: %d of %d frames late at %.0f Hz, the longest took %.1f ms",
+                                      missed, seen, hz, worst_ms);
+                        ps5::debug::mark(line);
+                    }
+                    seen = missed = 0;
+                    worst_ms = 0;
+                }
+            }
         }
 
         /* The launch: the screen dims into the launch tile for a moment, then
          * the game starts behind it. */
         ps5::debug::mark(("main: launching " + launch->path).c_str());
         porpoise::covers::stop();
+        porpoise::online::stop(); /* (the connection is the game's) */
         porpoise::banner::pause(true); /* the disc is the game's now */
         porpoise::sound::play_jingle(nullptr, 0);
         /* The game's own settings, on top of the global ones. */
@@ -3696,6 +3832,20 @@ int main(int argc, char **argv)
                 unsetenv("PORPOISE_EXTRA_DISCS");
         }
         {
+            /* 5.5: the game's Riivolution mods, and a language from another region (Boot.cpp). */
+            const std::string mods = !launch->boot_menu && launch->kind.empty()
+                                         ? porpoise::mods::prepare(g_data + "/mods", launch->id)
+                                         : std::string();
+            if (!mods.empty())
+            {
+                setenv("PORPOISE_MODS", mods.c_str(), 1);
+                ps5::debug::mark("main: the game's mods are on");
+            }
+            else
+                unsetenv("PORPOISE_MODS");
+            setenv("PORPOISE_REGION_FREE", g_play.region_free ? "1" : "0", 1);
+        }
+        {
             const std::string wads = g_app.take_wad_installs();
             if (!wads.empty())
             {
@@ -3816,12 +3966,14 @@ int main(int argc, char **argv)
         porpoise::sound::fade_music(0.0f, 0.5f);
         /* From a home screen tile there is no library to fade from: the game
          * starts loading at once, under the launch screen. */
-        const int launch_frames =
-            forwarded_session ? 2 : std::max(36, int(hz * (g_app.launch_intro_length() + 0.1)));
-        for (int frame = 0; frame < launch_frames; ++frame)
+        const double launch_length =
+            forwarded_session ? 2.0 / hz : std::max(0.6, double(g_app.launch_intro_length()) + 0.1);
+        for (double spent = 0; spent < launch_length - 1e-6;)
         {
-            g_time += 1.0 / hz;
-            const float t = std::min(1.0f, float(frame + 1) / float(launch_frames * 2 / 3));
+            const double dt = menu_clock.step(hz);
+            g_time += dt;
+            spent += dt;
+            const float t = std::min(1.0f, float(spent / (launch_length * 2.0 / 3.0)));
             begin_ui_frame(0.6f * t);
             if (g_app.launch_intro(g_time) < 1.0f && !forwarded_session)
                 g_app.draw(g_time); /* the library, fading under the launch screen */
@@ -3841,6 +3993,7 @@ int main(int argc, char **argv)
         hooks.frame = launch_frame;
         hooks.leaving = leaving_game;
         g_curtain = 0.0f;
+        hooks.wants_menu = menu_wanted;
         hooks.opened = menu_opened;
         hooks.paused = menu_paused;
         porpoise::core::Playback playback;
@@ -3918,6 +4071,23 @@ int main(int argc, char **argv)
         if (!resume.empty())
         {
             struct stat st;
+            /* 5.5: the game went down right after picking up from it, twice running: set aside
+             * (renamed, not deleted), or it would at every start. */
+            const std::string loading = resume + ".loading";
+            int times = 0;
+            if (std::FILE *f = std::fopen(loading.c_str(), "r"))
+            {
+                if (std::fscanf(f, "%d", &times) != 1)
+                    times = 0;
+                std::fclose(f);
+            }
+            if (times >= 2)
+            {
+                std::remove(loading.c_str());
+                std::rename(resume.c_str(), (resume + ".set-aside").c_str());
+                g_resume_dropped = true;
+                ps5::debug::mark("main: quick resume: the game closed right after loading it, twice; set aside");
+            }
             if (start_state.empty() && stat(resume.c_str(), &st) == 0 && st.st_size > 0)
             {
                 start_state = resume;
@@ -3985,6 +4155,13 @@ int main(int argc, char **argv)
             std::remove(g_boot_marker.c_str());
             g_boot_marker.clear();
         }
+        if (!g_nand_marker.empty())
+        {
+            /* The same for a Wii disc's: left early counted as a hang, and its title files were
+             * made anew at every start from then on. */
+            std::remove(g_nand_marker.c_str());
+            g_nand_marker.clear();
+        }
         if (!g_any_marker.empty())
         {
             std::remove(g_any_marker.c_str()); /* (ended, not died) */
@@ -3996,9 +4173,22 @@ int main(int argc, char **argv)
         setenv("RADV_THREADED_RECORDING", "0", 1); /* the launcher's device, made next, records directly */
         porpoise::speaker::close_ports();
         keep_cores(false);
+        porpoise::online::go();
         /* Play time: the whole visit, loading included, as consoles count it. */
         if (exit != porpoise::core::Exit::Failed)
-            g_library.add_play_time(*launch, (now_ns() - played_from) / 1000000000LL);
+        {
+            const long long seconds = (now_ns() - played_from) / 1000000000LL;
+            g_library.add_play_time(*launch, seconds);
+            /* 5.5: and when, in a file of its own on the console: a line a visit (its start, its
+             * seconds, the game), for looking back at a month or a year of play. */
+            if (seconds > 0)
+                if (std::FILE *f = std::fopen((g_data + "/play-log.txt").c_str(), "a"))
+                {
+                    std::fprintf(f, "%lld %lld %s\n", (long long)std::time(nullptr) - seconds, seconds,
+                                 porpoise::ui::Library::key_of(*launch).c_str());
+                    std::fclose(f);
+                }
+        }
         porpoise::states::wait(); /* a save still being written */
         porpoise::shots::forget(); /* and a screenshot */
         g_playing = nullptr;
@@ -4070,6 +4260,7 @@ int main(int argc, char **argv)
         start_entrance();
         fetch_covers();
         porpoise::pacer::set_vsync(g_settings.vsync);
+        hz = porpoise::pacer::menu_hz();
         g_pacer.start(hz, "launcher");
     }
 }

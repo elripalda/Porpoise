@@ -32,6 +32,16 @@ void rich(const std::string &message, const std::string &sub, const std::string 
  * of the plain notification (RetroAchievements draws its own popup then). */
 void rich_or(const std::string &message, const std::string &sub, const std::string &icon, Sound sound, bool trophy,
              std::function<void()> fallback);
+/* 5.5: one with a picture found as its turn comes (on the worker: it may wait a little for a download), and a
+ * button for when the player opens it with the PS button. */
+struct Extras
+{
+    std::function<std::string()> picture; /* a PNG under /data, or "" */
+    std::string action, link;             /* the button's words, and the system link it follows */
+    std::function<void()> shown;          /* it has gone out */
+    std::function<void()> fallback;       /* as rich_or's */
+};
+void rich_with(const std::string &message, const std::string &sub, Sound sound, bool trophy, Extras extras);
 /* Text only. */
 void plain(const std::string &text);
 /* Toasts queued from now on wait `seconds` first (a game starting: the

@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace porpoise::audio
 {
@@ -18,6 +19,10 @@ void push(const std::int16_t *frames, std::size_t count);
 /* Porpoise's own sound, already 48 kHz: queued as it is (push resamples, and
  * its small nudges softened the effects' highs; its stretch lowered them). */
 void push_direct(const std::int16_t *frames, std::size_t count);
+/* 5.5: a short sound of Porpoise's own over whatever is playing, the game's sound included
+ * (RetroAchievements' unlocks): 48 kHz interleaved stereo. A new one takes the last one's place.
+ * From any thread. */
+void play_over(std::vector<std::int16_t> frames);
 /* 0.0 .. 1.0, applied at output. */
 /* How much sound is kept queued: 0 low, 1 normal, 2 safe (Settings > Audio). */
 void set_buffer(int level);

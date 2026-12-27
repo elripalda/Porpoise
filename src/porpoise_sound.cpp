@@ -102,6 +102,30 @@ bool load_ogg(const std::string &path, Clip &clip)
 }
 
 /* A 16-bit stereo PCM WAV, any header layout. */
+/* A file at another rate, made 48000 Hz as everything is played (a curve through four samples). */
+void to_48k(std::vector<std::int16_t> &frames, std::uint32_t rate)
+{
+    const std::size_t n = frames.size() / 2;
+    if (rate == 48000 || rate < 8000 || rate > 192000 || n < 2)
+        return;
+    const double step = rate / 48000.0;
+    std::vector<std::int16_t> out(std::size_t(double(n) / step) * 2);
+    for (std::size_t i = 0; i < out.size() / 2; ++i)
+    {
+        const double at = double(i) * step;
+        const std::size_t k = std::min(std::size_t(at), n - 1);
+        const float t = float(at - double(k));
+        for (std::size_t c = 0; c < 2; ++c)
+        {
+            const auto s = [&](std::size_t j) { return float(frames[std::min(j, n - 1) * 2 + c]); };
+            const float a = s(k ? k - 1 : 0), b = s(k), d = s(k + 1), e = s(k + 2);
+            const float v = b + 0.5f * t * (d - a + t * (2 * a - 5 * b + 4 * d - e + t * (3 * (b - d) + e - a)));
+            out[i * 2 + c] = std::int16_t(std::clamp(v, -32768.0f, 32767.0f));
+        }
+    }
+    frames.swap(out);
+}
+
 bool load_wav(const std::string &path, Clip &clip)
 {
     std::vector<unsigned char> b;
@@ -109,6 +133,7 @@ bool load_wav(const std::string &path, Clip &clip)
         return false;
     std::size_t at = 12;
     int channels = 0, bits = 0;
+    std::uint32_t rate = 48000;
     while (at + 8 <= b.size())
     {
         const std::uint32_t size = b[at + 4] | b[at + 5] << 8 | b[at + 6] << 16 | std::uint32_t(b[at + 7]) << 24;
@@ -116,6 +141,7 @@ bool load_wav(const std::string &path, Clip &clip)
         if (!std::memcmp(b.data() + at, "fmt ", 4) && size >= 16)
         {
             channels = body[2] | body[3] << 8;
+            rate = body[4] | body[5] << 8 | body[6] << 16 | std::uint32_t(body[7]) << 24;
             bits = body[14] | body[15] << 8;
         }
         else if (!std::memcmp(b.data() + at, "data", 4) && bits == 16 && (channels == 1 || channels == 2))
@@ -130,6 +156,7 @@ bool load_wav(const std::string &path, Clip &clip)
                     clip.frames.push_back(s[i]);
                     clip.frames.push_back(s[i]);
                 }
+            to_48k(clip.frames, rate);
             return true;
         }
         at += 8 + size + (size & 1);
@@ -137,6 +164,29 @@ bool load_wav(const std::string &path, Clip &clip)
     return false;
 }
 } // namespace
+
+bool load_file(const std::string &path, std::vector<std::int16_t> &frames, float max_seconds)
+{
+    Clip clip;
+    const bool ogg = path.size() > 4 && path.compare(path.size() - 4, 4, ".ogg") == 0;
+    if (!(ogg ? load_ogg(path, clip) : load_wav(path, clip)))
+        return false;
+    const std::size_t most = std::size_t(max_seconds * 48000.0f) * 2;
+    if (clip.frames.size() > most)
+    {
+        /* Cut, with a short fade so it doesn't click. */
+        clip.frames.resize(most);
+        const std::size_t fade = std::min<std::size_t>(most / 2, 4800);
+        for (std::size_t i = 0; i < fade; ++i)
+            for (std::size_t c = 0; c < 2; ++c)
+            {
+                std::int16_t &v = clip.frames[most - (i + 1) * 2 + c];
+                v = std::int16_t(int(v) * int(i) / int(fade));
+            }
+    }
+    frames.swap(clip.frames);
+    return !frames.empty();
+}
 
 bool load(const std::string &asset_dir)
 {

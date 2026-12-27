@@ -790,15 +790,16 @@ App::Action App::update_share(bool up, bool down, bool left, bool right)
 
 namespace
 {
-/* Three dots bouncing in turn: working. */
-void draw_dots(Gfx &g, float x, float y, double time, bool still, Color c)
+const char *field_name(int row, bool nfs)
 {
-    for (int i = 0; i < 3; ++i)
-    {
-        const float wave = still ? 0.0f : std::max(0.0f, std::sin(float(time) * 7.0f - float(i) * 0.9f));
-        const float cx = x + 9 + float(i) * 24, cy = y - 9.0f * wave;
-        g.panel(cx - 8, cy - 8, 16, 16, with_alpha(c, 0.4f + 0.6f * (still ? 1.0f : wave)), 1, 8);
-    }
+    return row == RowComputer ? "Computer" : row == RowFolder ? (nfs ? "Export" : "Shared Folder") : row == RowUser ? "Username" : "Password";
+}
+const char *field_hint(int row, bool nfs)
+{
+    return row == RowComputer ? "Its address, like 192.168.1.20, or its name"
+           : row == RowFolder ? (nfs ? "Its path, like /volume1/games" : "Its name, and a folder inside it if you like")
+           : row == RowUser   ? "Optional: empty to connect as a guest"
+                              : "Optional";
 }
 
 /* A small screen on a stand: a computer. */
@@ -842,14 +843,29 @@ void App::draw_share()
         std::lock_guard<std::mutex> lock(p.scan->m);
         scanning = !p.scan->done;
     }
+    if (p.typing)
+    {
+        /* One field, over the keyboard. */
+        std::string shown = field_text(p.share, p.path, p.row);
+        if (p.row == RowPassword)
+        {
+            std::string dots;
+            for (std::size_t i = 0; i < shown.size(); ++i)
+                dots += "\xE2\x80\xA2"; /* a dot each */
+            shown = dots;
+        }
+        draw_name_box(tr(field_name(p.row, nfs)), shown, tr(field_hint(p.row, nfs)), p.kb, tr("Done"));
+        return;
+    }
+    const CardPal c = card_pal();
+    const PopInk ink = pop_ink(c);
+    const Color teal = rgba(0x35D2FF), teal_ink = rgba(0x05293C), hint = ink.hint, good = ink.good;
     g.set_layer();
-    g.panel(0, 0, 1920, 1080, rgba(0x02040C, 0.62f * t), 1, 0);
+    in_true_color([&] { pop_veil(c, t); });
     g.set_layer(0, 24.0f * (1.0f - t), t);
 
     const float w = 1180, x = 960 - w * 0.5f, pad = 56;
     const float text_w = w - pad * 2;
-    const Color hint = rgba(0x8A96C8);
-    const Color good = rgba(0x7CF0A6);
     std::string note_text = finding ? (nfs ? tr("Looking for exports\xE2\x80\xA6") : tr("Looking for shared folders\xE2\x80\xA6"))
                             : busy  ? tr("Connecting\xE2\x80\xA6")
                                     : p.message;
@@ -858,280 +874,232 @@ void App::draw_share()
     constexpr float kFieldH = 80, kCardsH = 172, kTypeH = 88;
     const std::vector<int> rows = rows_of(p.share);
     float h = 124;
-    if (p.typing)
-        h += kFieldH + 10;
-    else
-        for (int r : rows)
-            h += r == RowNetwork ? kCardsH : r == RowType ? kTypeH : r == RowButtons ? 110 : kFieldH;
+    for (int r : rows)
+        h += r == RowNetwork ? kCardsH : r == RowType ? kTypeH : r == RowButtons ? 110 : kFieldH;
     h += float(std::max<std::size_t>(note.size(), 1)) * 34 + 26;
-    const float y = p.typing ? 34.0f : std::max(24.0f, 540 - h * 0.5f - 20);
+    const float y = std::max(24.0f, 540 - h * 0.5f - 20);
 
-    Glass face;
-    face.tint = rgba(0x16348F, 0.92f);
-    face.rim = rgba(0x8BD9FF);
-    face.radius = kR;
-    face.rim_w = 2.4f;
-    face.glow = 14;
-    face.phase = 0.4f;
-    glass_block(g, 960, y + h * 0.5f, w, h, 18, 0, 0, 42, face);
-
-    float ly = y + 66;
-    g.text_mid(Font::Bold, ts(40), x + pad, ly, kWhite, Align::Left,
-               fit(g, Font::Bold, ts(40), p.index >= 0 ? p.share.name : tr("Add a Network Share"), text_w - 220));
-    if (!p.typing)
+    in_true_color([&] {
+        pop_card(c, x, y, w, h);
+        float ly = y + 66;
+        g.text_mid(Font::ExtraBold, ts(40), x + pad, ly, c.title, Align::Left,
+                   fit(g, Font::ExtraBold, ts(40), p.index >= 0 ? p.share.name : tr("Add a Network Share"), text_w - 380));
         g.text_mid(Font::Regular, ts(24), x + w - pad, ly, hint, Align::Right,
                    fit(g, Font::Regular, ts(24), tr("Porpoise only reads from it."), 360));
-    ly += 58;
+        ly += 58;
 
-    const float label_w = 300, fx = x + pad + 320, fw = w - pad * 2 - 320;
-    auto label = [&](float ry, const std::string &text, bool focus) {
-        g.text_mid(Font::SemiBold, ts(28), x + pad, ry, focus ? kWhite : kSoft, Align::Left,
-                   fit(g, Font::SemiBold, ts(28), text, label_w));
-    };
+        const float label_w = 300, fx = x + pad + 320, fw = w - pad * 2 - 320;
+        auto label = [&](float ry, const std::string &text, bool focus) {
+            g.text_mid(focus ? Font::Bold : Font::SemiBold, ts(28), x + pad, ry, focus ? c.title : c.body, Align::Left,
+                       fit(g, Font::SemiBold, ts(28), text, label_w));
+        };
 
-    for (int row : rows)
-    {
-        if (p.typing && row != p.row)
-            continue;
-        const bool focus = p.row == row;
-        if (row == RowNetwork)
+        for (int row : rows)
         {
-            /* The computers that answered, as cards; Look Again after them. */
-            label(ly + 22, tr("On Your Network"), focus);
-            constexpr int kVisible = 4;
-            const float cy = ly + 52, ch = 104, gap = 16, cw = (text_w - gap * float(kVisible - 1)) / float(kVisible);
-            const int n = int(p.computers.size());
-            const int cards = n + 1; /* Look Again, or the dots while looking */
-            if (n == 0 && p.scanned)
+            const bool focus = p.row == row;
+            if (row == RowNetwork)
             {
-                /* Nothing answered: Look Again, and what to do. */
-                const bool on = focus;
-                g.panel(x + pad, cy, cw, ch, on ? rgba(0x1F63F0, 0.92f) : rgba(0x07102E, 0.55f), 1, kR,
-                        on ? kIcy : rgba(0x3D5AB0, 0.8f), on ? 2.2f : 1.2f, on ? 8 : 0, on ? 0.25f : 0.0f);
-                g.text_mid(Font::Bold, ts(26), x + pad + cw * 0.5f, cy + ch * 0.5f, on ? kWhite : kSoft,
-                           Align::Center, fit(g, Font::Bold, ts(26), tr("Look Again"), cw - 24));
-                const auto lines = wrap(g, Font::Regular, ts(24),
-                                        tr("No computers answered. Check that file sharing is on, or enter the "
-                                           "computer's address below."),
-                                        text_w - cw - 32, 3);
-                float ty = cy + ch * 0.5f - float(lines.size() - 1) * 15.0f;
-                for (const std::string &l : lines)
+                /* The computers that answered, as cards; Look Again after them. */
+                label(ly + 22, tr("On Your Network"), focus);
+                constexpr int kVisible = 4;
+                const float cy = ly + 52, ch = 104, gap = 16, cw = (text_w - gap * float(kVisible - 1)) / float(kVisible);
+                const int n = int(p.computers.size());
+                const int cards = n + 1; /* Look Again, or the dots while looking */
+                if (n == 0 && p.scanned)
                 {
-                    g.text_mid(Font::Regular, ts(24), x + pad + cw + 32, ty, kSoft, Align::Left, l);
-                    ty += 30;
-                }
-            }
-            else if (n == 0)
-            {
-                g.panel(x + pad, cy, text_w, ch, rgba(0x07102E, 0.45f), 1, kR, rgba(0x3D5AB0, 0.6f), 1.2f);
-                draw_dots(g, x + pad + 30, cy + ch * 0.5f, time_, still, kIcy);
-                g.text_mid(Font::SemiBold, ts(26), x + pad + 114, cy + ch * 0.5f, kIcy, Align::Left,
-                           fit(g, Font::SemiBold, ts(26), tr("Looking for computers that share files"), text_w - 140));
-            }
-            else
-            {
-                /* Four at a time, moved along to keep the one in focus in
-                 * view; a mark at an end with more past it. */
-                const int first0 = int(p.cards_x);
-                const int first = std::clamp(p.card < first0 ? p.card : p.card >= first0 + kVisible ? p.card - kVisible + 1 : first0,
-                                             0, std::max(0, cards - kVisible));
-                p.cards_x = float(first);
-                if (first > 0)
-                    g.glyph(Glyph::Arrow, x + pad - 24, cy + ch * 0.5f, 16, hint, -kPi * 0.5f);
-                if (first + kVisible < cards)
-                    g.glyph(Glyph::Arrow, x + w - pad + 24, cy + ch * 0.5f, 16, hint, kPi * 0.5f);
-                for (int i = first; i < cards && i < first + kVisible; ++i)
-                {
-                    const float cx = x + pad + float(i - first) * (cw + gap);
-                    const bool on = focus && p.card == i;
-                    const bool chosen = i < n && online(p.computers, p.share.host) == &p.computers[std::size_t(i)];
-                    g.panel(cx, cy, cw, ch, on ? rgba(0x1F63F0, 0.92f) : rgba(0x07102E, 0.55f), 1, kR,
-                            on ? kIcy : chosen ? good : rgba(0x3D5AB0, 0.8f), on || chosen ? 2.2f : 1.2f, on ? 8 : 0,
-                            on ? 0.25f : 0.0f);
-                    if (i == n)
+                    /* Nothing answered: Look Again, and what to do. */
+                    pop_tile(c, x + pad, cy, cw, ch, 22, focus);
+                    g.text_mid(Font::Bold, ts(26), x + pad + cw * 0.5f, cy + ch * 0.5f, c.title,
+                               Align::Center, fit(g, Font::Bold, ts(26), tr("Look Again"), cw - 24));
+                    const auto lines = wrap(g, Font::Regular, ts(24),
+                                            tr("No computers answered. Check that file sharing is on, or enter the "
+                                               "computer's address below."),
+                                            text_w - cw - 32, 3);
+                    float ty = cy + ch * 0.5f - float(lines.size() - 1) * 15.0f;
+                    for (const std::string &l : lines)
                     {
-                        /* Look again (or still looking). */
-                        if (scanning)
-                            draw_dots(g, cx + cw * 0.5f - 33, cy + ch * 0.5f, time_, still, on ? kWhite : kIcy);
-                        else
-                            g.text_mid(Font::Bold, ts(26), cx + cw * 0.5f, cy + ch * 0.5f, on ? kWhite : kSoft,
-                                       Align::Center, fit(g, Font::Bold, ts(26), tr("Look Again"), cw - 24));
-                        continue;
+                        g.text_mid(Font::Regular, ts(24), x + pad + cw + 32, ty, c.body, Align::Left, l);
+                        ty += 30;
                     }
-                    const netfs::Found &f = p.computers[std::size_t(i)];
-                    draw_computer(g, cx + 38, cy + 36, on ? kWhite : chosen ? good : kIcy);
-                    const float tx = cx + 74, tw = cw - 86;
-                    const std::string title = f.name.empty() ? f.address : f.name;
-                    g.text_mid(Font::Bold, ts(26), tx, cy + 28, kWhite, Align::Left, fit(g, Font::Bold, ts(26), title, tw));
-                    if (!f.name.empty())
-                        g.text_mid(Font::Regular, ts(21), tx, cy + 56, on ? kWhite : kSoft, Align::Left,
-                                   fit(g, Font::Regular, ts(21), f.address, tw));
-                    float bx = cx + 18;
-                    const Color tag_fill = on ? rgba(0xFFFFFF, 0.92f) : rgba(0x3D5AB0, 0.9f);
-                    const Color tag_ink = on ? rgba(0x1F63F0) : kWhite;
-                    if (f.smb)
-                        bx += draw_tag(g, bx, cy + ch - 22, ts(18), "SMB", tag_fill, tag_ink) + 8;
-                    if (f.nfs)
-                        draw_tag(g, bx, cy + ch - 22, ts(18), "NFS", tag_fill, tag_ink);
                 }
-            }
-            ly += kCardsH;
-            continue;
-        }
-        if (row == RowType)
-        {
-            /* SMB or NFS: two halves, the highlight sliding between them. */
-            label(ly + 40, tr("Share Type"), focus);
-            const float sy = ly + 6, sh = 68, half = fw * 0.5f;
-            g.panel(fx, sy, fw, sh, rgba(0x07102E, 0.6f), 1, kR, focus ? kIcy : rgba(0x3D5AB0, 0.8f),
-                    focus ? 2.2f : 1.4f);
-            const float hx = fx + 5 + p.slide * half;
-            g.panel(hx, sy + 5, half - 10, sh - 10, focus ? rgba(0x1F63F0, 0.95f) : rgba(0x3D5AB0, 0.75f), 1,
-                    std::max(2.0f, kR - 4), focus ? kIcy : Color{0, 0, 0, 0}, focus ? 1.6f : 0.0f, focus ? 6 : 0,
-                    focus ? 0.2f : 0.0f);
-            static const char *const kNames[2] = {"SMB", "NFS"};
-            static const char *const kFor[2] = {"Windows, Mac, most NAS", "Linux, NAS"};
-            for (int k = 0; k < 2; ++k)
-            {
-                const bool sel = (k == 1) == nfs;
-                const float cx = fx + half * float(k) + half * 0.5f;
-                const std::string name = kNames[k];
-                const std::string sub = tr(kFor[k]);
-                const float nw = g.measure(Font::Bold, ts(28), name);
-                const std::string sub_fit = fit(g, Font::Regular, ts(22), sub, half - nw - 64);
-                const float sw = g.measure(Font::Regular, ts(22), sub_fit);
-                const float left = cx - (nw + 14 + sw) * 0.5f;
-                g.text_mid(Font::Bold, ts(28), left, sy + sh * 0.5f, sel ? kWhite : kSoft, Align::Left, name);
-                g.text_mid(Font::Regular, ts(22), left + nw + 14, sy + sh * 0.5f, sel ? kWhite : hint, Align::Left,
-                           sub_fit);
-            }
-            ly += kTypeH;
-            continue;
-        }
-        if (row == RowButtons)
-        {
-            const bool editing = p.index >= 0;
-            const int buttons = editing ? 3 : 2;
-            static const char *const kButtons[3] = {"Test", "Save", "Remove"};
-            const float gap = 18;
-            const float bw = (text_w - gap * float(buttons - 1)) / float(buttons);
-            for (int b = 0; b < buttons; ++b)
-            {
-                const bool on = focus && p.button == b;
-                const bool danger = b == ButtonRemove;
-                const bool dim = busy && (b == ButtonTest || !finding); /* waiting for the test or search */
-                const float bx = x + pad + float(b) * (bw + gap), bh = 62, by = ly + 44;
-                if (on && !danger)
+                else if (n == 0)
                 {
-                    teal_button(bx, by - bh * 0.5f, bw, bh, fit(g, Font::Bold, ts(28), title_case(tr(kButtons[b])), bw - 20));
-                    continue;
+                    pop_tile(c, x + pad, cy, text_w, ch, 22, false);
+                    pop_dots(x + pad + 30, cy + ch * 0.5f, time_, still);
+                    g.text_mid(Font::SemiBold, ts(26), x + pad + 114, cy + ch * 0.5f, c.title, Align::Left,
+                               fit(g, Font::SemiBold, ts(26), tr("Looking for computers that share files"), text_w - 140));
                 }
-                g.panel(bx, by - bh * 0.5f, bw, bh,
-                        on ? (danger ? rgba(0xB0305A, 0.92f) : rgba(0x1F63F0, 0.92f))
-                           : rgba(0x07102E, dim ? 0.3f : 0.5f),
-                        0.7f, kR, on ? (danger ? kDanger : kIcy) : rgba(0x3D5AB0, 0.8f), on ? 2.2f : 1.4f, on ? 8 : 0,
-                        on ? 0.25f : 0.0f);
-                g.text_mid(Font::Bold, ts(28), bx + bw * 0.5f, by, on ? kWhite : (dim ? hint : kSoft), Align::Center,
-                           fit(g, Font::Bold, ts(28), title_case(tr(kButtons[b])), bw - 20));
+                else
+                {
+                    /* Four at a time, moved along to keep the one in focus in
+                     * view; a mark at an end with more past it. */
+                    const int first0 = int(p.cards_x);
+                    const int first = std::clamp(p.card < first0 ? p.card : p.card >= first0 + kVisible ? p.card - kVisible + 1 : first0,
+                                                 0, std::max(0, cards - kVisible));
+                    p.cards_x = float(first);
+                    if (first > 0)
+                        g.glyph(Glyph::Arrow, x + pad - 24, cy + ch * 0.5f, 16, hint, -kPi * 0.5f);
+                    if (first + kVisible < cards)
+                        g.glyph(Glyph::Arrow, x + w - pad + 24, cy + ch * 0.5f, 16, hint, kPi * 0.5f);
+                    for (int i = first; i < cards && i < first + kVisible; ++i)
+                    {
+                        const float cx = x + pad + float(i - first) * (cw + gap);
+                        const bool on = focus && p.card == i;
+                        const bool chosen = i < n && online(p.computers, p.share.host) == &p.computers[std::size_t(i)];
+                        pop_tile(c, cx, cy, cw, ch, 22, on);
+                        if (chosen && !on)
+                            g.panel(cx, cy, cw, ch, with_alpha(good, 0.0f), 1, 22, good, 2.2f);
+                        if (i == n)
+                        {
+                            /* Look again (or still looking). */
+                            if (scanning)
+                                pop_dots(cx + cw * 0.5f - 33, cy + ch * 0.5f, time_, still);
+                            else
+                                g.text_mid(Font::Bold, ts(26), cx + cw * 0.5f, cy + ch * 0.5f, c.title,
+                                           Align::Center, fit(g, Font::Bold, ts(26), tr("Look Again"), cw - 24));
+                            continue;
+                        }
+                        const netfs::Found &f = p.computers[std::size_t(i)];
+                        draw_computer(g, cx + 38, cy + 36, chosen ? good : c.title);
+                        const float tx = cx + 74, tw = cw - 86;
+                        const std::string title = f.name.empty() ? f.address : f.name;
+                        g.text_mid(Font::Bold, ts(26), tx, cy + 28, c.title, Align::Left, fit(g, Font::Bold, ts(26), title, tw));
+                        if (!f.name.empty())
+                            g.text_mid(Font::Regular, ts(21), tx, cy + 56, c.body, Align::Left,
+                                       fit(g, Font::Regular, ts(21), f.address, tw));
+                        float bx = cx + 18;
+                        const Color tag_fill = with_alpha(teal, c.light ? 0.24f : 0.20f), tag_ink = ink.accent;
+                        if (f.smb)
+                            bx += draw_tag(g, bx, cy + ch - 22, ts(18), "SMB", tag_fill, tag_ink) + 8;
+                        if (f.nfs)
+                            draw_tag(g, bx, cy + ch - 22, ts(18), "NFS", tag_fill, tag_ink);
+                    }
+                }
+                ly += kCardsH;
+                continue;
             }
-            ly += 110;
-            continue;
+            if (row == RowType)
+            {
+                /* SMB or NFS: two halves, the highlight sliding between them. */
+                label(ly + 40, tr("Share Type"), focus);
+                const float sy = ly + 6, sh = 68, half = fw * 0.5f;
+                g.panel(fx, sy, fw, sh, with_alpha(c.tile, c.tile.a * 1.3f), 1, 22, focus ? teal : c.edge, focus ? 3.0f : 1.2f);
+                const float hx = fx + 6 + p.slide * half;
+                g.panel(hx, sy + 6, half - 12, sh - 12, focus ? teal : with_alpha(teal, 0.28f), 1, 17);
+                static const char *const kNames[2] = {"SMB", "NFS"};
+                static const char *const kFor[2] = {"Windows, Mac, most NAS", "Linux, NAS"};
+                for (int k = 0; k < 2; ++k)
+                {
+                    const bool sel = (k == 1) == nfs;
+                    const float cx = fx + half * float(k) + half * 0.5f;
+                    const std::string name = kNames[k];
+                    const std::string sub = tr(kFor[k]);
+                    const float nw = g.measure(Font::Bold, ts(28), name);
+                    const std::string sub_fit = fit(g, Font::Regular, ts(22), sub, half - nw - 64);
+                    const float sw = g.measure(Font::Regular, ts(22), sub_fit);
+                    const float left = cx - (nw + 14 + sw) * 0.5f;
+                    g.text_mid(Font::Bold, ts(28), left, sy + sh * 0.5f, sel && focus ? teal_ink : sel ? c.title : c.body, Align::Left, name);
+                    g.text_mid(Font::Regular, ts(22), left + nw + 14, sy + sh * 0.5f, sel && focus ? teal_ink : sel ? c.title : hint, Align::Left,
+                               sub_fit);
+                }
+                ly += kTypeH;
+                continue;
+            }
+            if (row == RowButtons)
+            {
+                const bool editing = p.index >= 0;
+                const int buttons = editing ? 3 : 2;
+                static const char *const kButtons[3] = {"Test", "Save", "Remove"};
+                const float gap = 18;
+                const float bw = (text_w - gap * float(buttons - 1)) / float(buttons);
+                for (int b = 0; b < buttons; ++b)
+                {
+                    const bool on = focus && p.button == b;
+                    const bool danger = b == ButtonRemove;
+                    const bool dim = busy && (b == ButtonTest || !finding); /* waiting for the test or search */
+                    const float bx = x + pad + float(b) * (bw + gap), bh = 62, by = ly + 44;
+                    pop_button(c, bx, by - bh * 0.5f, bw, bh, title_case(tr(kButtons[b])), on, danger, dim);
+                }
+                ly += 110;
+                continue;
+            }
+
+            /* A field. */
+            std::string shown = field_text(p.share, p.path, row);
+            label(ly + 36, tr(field_name(row, nfs)), focus);
+            pop_tile(c, fx, ly + 4, fw, 64, 20, focus);
+            if (row == RowPassword)
+            {
+                std::string dots;
+                for (std::size_t i = 0; i < shown.size(); ++i)
+                    dots += "\xE2\x80\xA2"; /* a dot each */
+                shown = dots;
+            }
+            const float tx = fx + 24;
+            const bool picks = row == RowFolder && !p.found.empty();
+            const bool looking = row == RowFolder && finding;
+            /* On the right: arrows to pick a shared folder, dots while they're
+             * looked for, or that the computer is on the network. */
+            float right_w = 0;
+            const netfs::Found *on_net = row == RowComputer ? online(p.computers, p.share.host) : nullptr;
+            std::string online_text;
+            if (picks)
+                right_w = 70;
+            else if (looking)
+                right_w = 90;
+            else if (on_net)
+            {
+                online_text = tr("On the network");
+                right_w = std::min(260.0f, g.measure(Font::SemiBold, ts(22), online_text) + 46);
+            }
+            if (!shown.empty())
+                g.text_mid(Font::SemiBold, ts(28), tx, ly + 36, c.title, Align::Left,
+                           fit(g, Font::SemiBold, ts(28), shown, fw - 60 - right_w));
+            else
+                g.text_mid(Font::Regular, ts(26), tx, ly + 36, hint, Align::Left,
+                           fit(g, Font::Regular, ts(26), tr(field_hint(row, nfs)), fw - 60 - right_w));
+            if (picks)
+            {
+                const Color arrow = focus ? ink.accent : hint;
+                g.glyph(Glyph::Arrow, fx + fw - 52, ly + 36, 18, arrow, -kPi * 0.5f);
+                g.glyph(Glyph::Arrow, fx + fw - 22, ly + 36, 18, arrow, kPi * 0.5f);
+            }
+            else if (looking)
+                pop_dots(fx + fw - 92, ly + 36, time_, still);
+            else if (on_net)
+            {
+                g.panel(fx + fw - right_w, ly + 29, 14, 14, good, 1, 7);
+                g.text_mid(Font::SemiBold, ts(22), fx + fw - right_w + 24, ly + 36, good, Align::Left,
+                           fit(g, Font::SemiBold, ts(22), online_text, right_w - 40));
+            }
+            ly += kFieldH;
         }
 
-        /* A field. */
-        const bool typing_here = p.typing && focus;
-        const std::string &text = field_text(p.share, p.path, row);
-        const char *name = row == RowComputer ? "Computer"
-                           : row == RowFolder ? (nfs ? "Export" : "Shared Folder")
-                           : row == RowUser   ? "Username"
-                                              : "Password";
-        const char *hint_text = row == RowComputer ? "Its address, like 192.168.1.20, or its name"
-                                : row == RowFolder ? (nfs ? "Its path, like /volume1/games"
-                                                          : "Its name, and a folder inside it if you like")
-                                : row == RowUser   ? "Optional: empty to connect as a guest"
-                                                   : "Optional";
-        label(ly + 36, tr(name), focus);
-        const float fh = 64;
-        g.panel(fx, ly + 4, fw, fh, rgba(0x07102E, typing_here ? 0.85f : 0.6f), 1, kR,
-                focus ? kIcy : rgba(0x3D5AB0, 0.8f), focus ? 2.2f : 1.4f, typing_here ? 8 : 0,
-                typing_here ? 0.2f : 0.0f);
-        std::string shown = text;
-        if (row == RowPassword)
+        if (busy && !note.empty())
         {
-            shown.clear();
-            for (std::size_t i = 0; i < text.size(); ++i)
-                shown += "\xE2\x80\xA2"; /* a dot each */
+            /* Working: the dots, then what it's doing (its own "..." left off,
+             * the dots say it). */
+            pop_dots(x + pad, ly, time_, still);
+            std::string text = note_text;
+            const std::string ellipsis = "\xE2\x80\xA6";
+            if (text.size() >= ellipsis.size() && text.compare(text.size() - ellipsis.size(), ellipsis.size(), ellipsis) == 0)
+                text.resize(text.size() - ellipsis.size());
+            g.text_mid(Font::SemiBold, ts(26), x + pad + 84, ly, c.title, Align::Left,
+                       fit(g, Font::SemiBold, ts(26), text, text_w - 84));
         }
-        float tx = fx + 22;
-        const bool picks = row == RowFolder && !p.found.empty() && !p.typing;
-        const bool looking = row == RowFolder && finding && !p.typing;
-        /* On the right: arrows to pick a shared folder, dots while they're
-         * looked for, or that the computer is on the network. */
-        float right_w = 0;
-        const netfs::Found *on_net = row == RowComputer && !p.typing ? online(p.computers, p.share.host) : nullptr;
-        std::string online_text;
-        if (picks)
-            right_w = 70;
-        else if (looking)
-            right_w = 90;
-        else if (on_net)
-        {
-            online_text = tr("On the network");
-            right_w = std::min(260.0f, g.measure(Font::SemiBold, ts(22), online_text) + 46);
-        }
-        if (!shown.empty())
-            tx += g.text_mid(Font::SemiBold, ts(28), tx, ly + 36, kWhite, Align::Left,
-                             fit(g, Font::SemiBold, ts(28), shown, fw - 60 - right_w));
-        else if (!typing_here)
-            g.text_mid(Font::Regular, ts(26), tx, ly + 36, hint, Align::Left,
-                       fit(g, Font::Regular, ts(26), tr(hint_text), fw - 60 - right_w));
-        if (picks)
-        {
-            const Color c = focus ? kCyan : hint;
-            g.glyph(Glyph::Arrow, fx + fw - 52, ly + 36, 18, c, -kPi * 0.5f);
-            g.glyph(Glyph::Arrow, fx + fw - 22, ly + 36, 18, c, kPi * 0.5f);
-        }
-        else if (looking)
-            draw_dots(g, fx + fw - 92, ly + 36, time_, still, kIcy);
-        else if (on_net)
-        {
-            g.panel(fx + fw - right_w, ly + 29, 14, 14, good, 1, 7);
-            g.text_mid(Font::SemiBold, ts(22), fx + fw - right_w + 24, ly + 36, good, Align::Left,
-                       fit(g, Font::SemiBold, ts(22), online_text, right_w - 40));
-        }
-        if (typing_here && std::fmod(time_, 1.0) < 0.6)
-            g.panel(tx + 3, ly + 18, 3, 36, kIcy, 1, 0);
-        ly += kFieldH;
-    }
+        else
+            for (const std::string &l : note)
+            {
+                g.text_mid(Font::SemiBold, ts(26), x + pad, ly, p.message_ok ? good : ink.bad, Align::Left, l);
+                ly += 34;
+            }
 
-    if (busy && !note.empty())
-    {
-        /* Working: the dots, then what it's doing (its own "..." left off,
-         * the dots say it). */
-        draw_dots(g, x + pad, ly, time_, still, kIcy);
-        std::string text = note_text;
-        const std::string ellipsis = "\xE2\x80\xA6";
-        if (text.size() >= ellipsis.size() && text.compare(text.size() - ellipsis.size(), ellipsis.size(), ellipsis) == 0)
-            text.resize(text.size() - ellipsis.size());
-        g.text_mid(Font::SemiBold, ts(26), x + pad + 84, ly, kIcy, Align::Left,
-                   fit(g, Font::SemiBold, ts(26), text, text_w - 84));
-    }
-    else
-        for (const std::string &l : note)
-        {
-            g.text_mid(Font::SemiBold, ts(26), x + pad, ly, p.message_ok ? good : kDanger, Align::Left, l);
-            ly += 34;
-        }
-
-    if (p.typing)
-        draw_keyboard(p.kb, y + h + 44, face);
+    });
     g.set_layer();
     if (dialog_.open)
         return;
     drawing_dialog_ = true;
-    if (p.typing)
-        draw_keyboard_prompts(p.kb.numeric);
-    else if (p.row == RowNetwork)
+    if (p.row == RowNetwork)
         draw_prompts({{Glyph::DPad, "Choose"}, {Glyph::Cross, "Select"}}, {{Glyph::Circle, "Cancel"}}, "");
     else if (p.row == RowType)
         draw_prompts({{Glyph::DPad, "Choose"}, {Glyph::Cross, "Switch"}}, {{Glyph::Circle, "Cancel"}}, "");

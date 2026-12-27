@@ -57,6 +57,8 @@ struct Layer
 struct Spec
 {
     Layer icon, bg;
+    std::string logo;  /* the picture its page shows in place of its name, "" for the name */
+    std::string title; /* the tile's name, "" for the game's */
 };
 
 /* As tiles were made before the editor: the cover, whole, over its blur; on
@@ -85,6 +87,8 @@ std::string download_path(const std::string &data_dir, const std::string &game_i
 
 /* The layer made into a w x h picture (opaque). False when src is empty. */
 bool compose(const Layer &layer, const Picture &src, int w, int h, bool background, Picture &out);
+/* The logo as the home screen takes it: without the empty edges, no larger than the console's own. */
+bool load_logo(const std::string &path, Picture &out, int max_w = 1600, int max_h = 640);
 /* Where Porpoise's own pictures are (its dolphin, for the pattern). */
 void set_asset_dir(const std::string &dir);
 

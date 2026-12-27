@@ -24,6 +24,10 @@ void set_enabled(bool on);
 bool enabled();
 /* "http://192.168.1.20:8866", or "" when the console has no network. */
 std::string url();
+/* 5.5: player's own page (0..3), so each player scans their own code: "http://192.168.1.20:8866/2". */
+std::string url(int player);
+/* The first player with no phone yet (0..3), or -1 when all four have one. */
+int next_free();
 /* 5.1: up to four phones, players 1 to 4 in the order they open the page. */
 constexpr int kPhones = 4;
 /* Any phone has the page open; how many. */
@@ -58,6 +62,26 @@ bool motion(int player, float *accel, float *gyro);
  * menus, 1 a Wii game with the Remote upright, 2 one that holds it sideways. */
 void set_hold(int player, int hold);
 
+/* 5.5: signing in to RetroAchievements on the phone (ui_app_account): while the TV shows its code, a
+ * page of its own at /signin, over TLS only, never the plain page. What's typed goes to
+ * take_signin() and nowhere else: not to a file, not to the log. */
+struct SignInText
+{
+    std::string lang, title, lead, user, password, button, keep, busy, done, done_lead, closed, lost;
+    /* With no user, one box in plain letters instead (an API key), and a link to where it's from. */
+    std::string link, link_to;
+};
+void open_signin(const SignInText &text); /* (the page served from now) */
+void close_signin();
+/* "https://192.168.1.20:8866/signin", or "" while the secure page isn't ready (no network yet). */
+std::string signin_url();
+/* A phone has the page open. */
+bool signin_seen();
+/* Once, what a phone sent. */
+bool take_signin(std::string &user, std::string &password);
+/* What the page says: 0 type away, 1 signing in, 2 signed in, 3 it didn't work (message). */
+void signin_state(int state, const std::string &message);
+
 /* ---- the protocol (pure; the PC tests') -------------------------------------------------- */
 /* The WebSocket handshake's answer to Sec-WebSocket-Key. */
 std::string accept_key(const std::string &key);
@@ -65,4 +89,10 @@ std::string accept_key(const std::string &key);
 bool parse_message(const std::string &m, float &x, float &y, bool &down);
 /* "b <mask>": the buttons held. */
 bool parse_buttons(const std::string &m, std::uint32_t &mask);
+/* 5.5: the player in "GET /2 ..." (0..3), or -1 for the plain page; and what a
+ * WebSocket's request asks: the player wanted (-1 any) and the phone's own id. */
+int page_player(const std::string &req);
+void parse_join(const std::string &req, int &player, std::string &id);
+/* 5.5: a field of "user=a%20b&password=c+d", decoded. */
+std::string form_field(const std::string &body, const char *name);
 } // namespace porpoise::phonepad

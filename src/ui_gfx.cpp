@@ -366,7 +366,7 @@ bool Gfx::create_pipeline()
     if (vkCreateDescriptorSetLayout_(device_, &dsl, nullptr, &set_layout_) != VK_SUCCESS)
         return false;
 
-    VkPushConstantRange range{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64};
+    VkPushConstantRange range{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 80};
     VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pl.setLayoutCount = 1;
     pl.pSetLayouts = &set_layout_;
@@ -1739,6 +1739,8 @@ void Gfx::shutdown()
     for (auto &dead : graveyard_)
         destroy_texture(dead.texture);
     graveyard_.clear();
+    last_vertices_.clear(), last_batches_.clear(), ghost_vertices_.clear(), ghost_batches_.clear();
+    ghost_frame_ = ghost_record_ = 0;
     white_ = atlas_ = brand_mask_ = icons_ = icons_solid_ = cjk_atlas_ = theme_atlas_ = nullptr;
     for (std::size_t i = 0; i < vbufs_.size(); ++i)
     {
@@ -1790,6 +1792,8 @@ void Gfx::begin(unsigned slot, float target_w, float target_h, float time, float
     layer_fade_ = 1;
     intro_fade_ = 1;
     intro_dy_ = 0;
+    scroll_dy_ = 0;
+    scroll_fade_ = 1;
     for (int i = 0; i < 4; ++i)
     {
         watch_last_[i] = watch_cur_[i];
@@ -1814,7 +1818,9 @@ void Gfx::begin(unsigned slot, float target_w, float target_h, float time, float
         }
     }
     const std::uint64_t safe = std::uint64_t(std::max<unsigned>(init_.slots, 1)) + 1;
-    for (std::size_t i = 0; i < graveyard_.size();)
+    /* (none while the last screen fades out: it is drawn with them, and for as many frames after) */
+    const bool free_now = ghost_vertices_.empty() && frame_no_ - ghost_frame_ > safe && records_ - ghost_record_ > safe;
+    for (std::size_t i = 0; free_now && i < graveyard_.size();)
         if (frame_no_ - graveyard_[i].frame > safe && records_ - graveyard_[i].record > safe)
         {
             destroy_texture(graveyard_[i].texture);
@@ -1823,9 +1829,31 @@ void Gfx::begin(unsigned slot, float target_w, float target_h, float time, float
         }
         else
             ++i;
+    /* The frame before stays, for cross_fade(). */
+    vertices_.swap(last_vertices_);
+    batches_.swap(last_batches_);
     vertices_.clear();
     batches_.clear();
     overflowed_ = false;
+    /* (or half a second of frames, should the time given stand still) */
+    if (!ghost_vertices_.empty() &&
+        (time_ < ghost_from_ || time_ - ghost_from_ >= ghost_length_ || frame_no_ - ghost_began_ > 60))
+    {
+        ghost_vertices_.clear();
+        ghost_batches_.clear();
+    }
+}
+
+void Gfx::cross_fade(float seconds)
+{
+    if (reduced_motion_ || last_vertices_.empty())
+        return;
+    ghost_vertices_ = last_vertices_;
+    ghost_batches_ = last_batches_;
+    std::memcpy(ghost_push_, last_push_, sizeof ghost_push_);
+    ghost_from_ = time_;
+    ghost_began_ = frame_no_;
+    ghost_length_ = seconds;
 }
 
 void Gfx::to_clip(const Corner &c, float out[4]) const
@@ -1854,7 +1882,7 @@ void Gfx::push(Texture *t, const Vertex v[4])
     if (batches_.empty() || batches_.back().set != set)
         batches_.push_back({set, std::uint32_t(vertices_.size()), 0});
     static const int order[6] = {0, 1, 2, 0, 2, 3};
-    const float fade = layer_fade_ * intro_fade_, dy = layer_dy_ + intro_dy_;
+    const float fade = layer_fade_ * intro_fade_ * scroll_fade_, dy = layer_dy_ + intro_dy_ + scroll_dy_;
     const float scale = look_.content_scale;
     const bool layered = layer_dx_ != 0 || dy != 0 || fade < 1 || scale != 1;
     for (int i : order)
@@ -2020,13 +2048,16 @@ void Gfx::panel(float x, float y, float w, float h, Color fill_c, float bottom_m
     glow = 0; /* 5.1: no glow anywhere: what's chosen is shown by its edge alone */
     const float px = target_w_ / kDesignW; /* design px -> screen px */
     float margin = glow > 0 ? glow * 3.0f : 1.0f;
-    if (look_.panel_style == 1 && fill_c.a > 0.05f && !look_.high_contrast && !solid_)
+    if (look_.panel_style == 1 && fill_c.a > 0.05f && !look_.high_contrast && !solid_ && w < 1900)
         margin = std::max(margin, std::min(30.0f, std::min(w, h) * 0.5f + 8)); /* room for its shadow */
     /* Thin glass is for pieces of glass: a rule, a dot or a bar stays a plain shape. */
     /* ...and a whole-screen panel is a dim, not glass: as frost it drew the
      * room over everything, nearly opaque, the moment it showed (the menu's
      * backdrop went pale at once; a dialog hid what it was about). */
-    const bool plain = solid_ || (look_.panel_style >= 2 && (std::min(w, h) < 10.0f || (w >= 1900 && h >= 1060)));
+    /* (5.5: and in the liquid glass looks, where it drew a bright frame round the whole screen
+     * behind every pop-up.) */
+    const bool plain = solid_ || (look_.panel_style >= 1 && w >= 1900 && h >= 1060) ||
+                       (look_.panel_style >= 2 && std::min(w, h) < 10.0f);
     if (look_.panel_style >= 2 && fill_c.a > 0.02f && !look_.high_contrast && !plain)
         margin = std::max(margin, std::min(80.0f, std::min(w, h) * 0.6f + 30)); /* its soft shadow */
     Vertex v[4]{};
@@ -2342,7 +2373,7 @@ void Gfx::panel3d(const Corner c[4], float shape_w, float shape_h, float margin,
         fill(v[i].color, {fill_c.r, fill_c.g, fill_c.b, fill_c.a});
         fill(v[i].p0, {float(K_PANEL), radius * px, border_w * px, 0.0f}); /* 5.1: no glow */
         fill(v[i].p1, {(shape_w + margin * 2) * px, (shape_h + margin * 2) * px, shape_w * px, shape_h * px});
-        fill(v[i].p2, {bottom_mul, sheen, 0, 0});
+        fill(v[i].p2, {bottom_mul, sheen, 0, presence_}); /* (5.5: 0 here left every glass pop-up of the Porpoise look unseen) */
         fill(v[i].bcolor, {border.r, border.g, border.b, border.a});
     }
     push(nullptr, v);
@@ -2591,6 +2622,10 @@ void Gfx::record(VkCommandBuffer cmd, int slot)
      * another present of the same frame reads stay as they are. */
     const unsigned at = slot >= 0 && unsigned(slot) < std::max<unsigned>(init_.slots, 1) ? unsigned(slot) : slot_;
     std::memcpy(vmaps_[at], vertices_.data(), vertices_.size() * sizeof(Vertex));
+    const bool ghost = !ghost_vertices_.empty() && vertices_.size() + ghost_vertices_.size() <= vcapacity_;
+    if (ghost)
+        std::memcpy(static_cast<Vertex *>(vmaps_[at]) + vertices_.size(), ghost_vertices_.data(),
+                    ghost_vertices_.size() * sizeof(Vertex));
     VkViewport viewport{0, 0, target_w_, target_h_, 0, 1};
     VkRect2D scissor{{0, 0}, {std::uint32_t(target_w_), std::uint32_t(target_h_)}};
     vkCmdSetViewport_(cmd, 0, 1, &viewport);
@@ -2599,7 +2634,7 @@ void Gfx::record(VkCommandBuffer cmd, int slot)
     const VkDeviceSize offset = 0;
     vkCmdBindVertexBuffers_(cmd, 0, 1, &vbufs_[at], &offset);
     const Look &L = look_;
-    const float push_data[16] = {target_w_,
+    const float push_data[20] = {target_w_,
                                  target_h_,
                                  time_,
                                  dim_,
@@ -2615,12 +2650,27 @@ void Gfx::record(VkCommandBuffer cmd, int slot)
                                  L.light1.g,
                                  L.light1.b,
                                  /* (flat 1; else calm 0..1 as 0..0.5) */
-                                 L.flat ? 1.0f : std::clamp(L.calm, 0.0f, 1.0f) * 0.5f};
+                                 L.flat ? 1.0f : std::clamp(L.calm, 0.0f, 1.0f) * 0.5f,
+                                 1.0f};
+    std::memcpy(last_push_, push_data, sizeof last_push_);
     vkCmdPushConstants_(cmd, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push_data, push_data);
     for (const Batch &b : batches_)
     {
         vkCmdBindDescriptorSets_(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &b.set, 0, nullptr);
         vkCmdDraw_(cmd, b.count, 1, b.first, 0);
+    }
+    if (!ghost)
+        return;
+    /* The screen before, over the new one, on its way out. */
+    ghost_frame_ = frame_no_;
+    ghost_record_ = records_;
+    const float gone = std::clamp((time_ - ghost_from_ + 1.0f / 60.0f) / ghost_length_, 0.0f, 1.0f);
+    ghost_push_[16] = 1.0f - gone * gone * (3.0f - 2.0f * gone);
+    vkCmdPushConstants_(cmd, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof ghost_push_, ghost_push_);
+    for (const Batch &b : ghost_batches_)
+    {
+        vkCmdBindDescriptorSets_(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &b.set, 0, nullptr);
+        vkCmdDraw_(cmd, b.count, 1, std::uint32_t(vertices_.size()) + b.first, 0);
     }
 }
 } // namespace porpoise::ui

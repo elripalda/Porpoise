@@ -26,7 +26,7 @@ struct Config
 {
     bool on = false;         /* Settings > Video > Frame Generation (beta) */
     bool steady30 = false;   /* Settings > Video > Steady 30: the game's frames 30 a second at the most */
-    int multiplier = 2;      /* developer options: 2, 3 or 4 frames for each of the game's */
+    int multiplier = 2;      /* 2, 3 or 4 frames for each of the game's, as the TV's refresh has room */
     int pacing = 0;          /* developer options: 0 steady only (the pacer), 1 whenever there is room */
     bool safety_net = true;  /* developer options: none for a while when they cost the game its speed */
     bool debug_view = false; /* developer options: the interpolation's choices in color */
